@@ -38,6 +38,7 @@ exam-master/
 ├── data/seed.json          # 内置种子数据（题库、考点、大纲）
 ├── seed/                   # 原始资料：2026 考纲、考试规则、自编教材、题库与状态
 ├── tools/build_seed.py     # 辅助脚本：从 seed/ 生成 data/seed.json
+├── tools/bump_version.py   # 辅助脚本：版本号递增、校验、自动提交推送
 ├── tests/pages_api.js      # 前端全链路测试（Node 运行）
 ├── .github/workflows/      # Pages 自动部署工作流
 └── README.md
@@ -83,16 +84,25 @@ node tests/pages_api.js        # 运行前端全链路测试
 
 ## 版本号
 
-版本号定义在两处（保持同步）：
+版本号定义在两处（由脚本保持同步）：
 
-- `engine.js` 顶部的 `window.APP_VERSION = '1.0.0'`（`/api/bootstrap` 同步返回 `version`，并随错误上报上下文记录）；
+- `engine.js` 顶部的 `window.APP_VERSION = '1.x.y'`（`/api/bootstrap` 同步返回 `version`，并随错误上报上下文记录）；
 - `index.html` 中右下角版本徽标 `#app-version` 的初始文本，页面启动后会用引擎版本覆盖。
 
-发布新版本时两处一起递增，并在提交信息中说明变更。
+**自动递增并推送**：推送到 `main` 后，`Deploy to GitHub Pages` 工作流会检查本次变更；只要涉及代码文件（`app.js`、`engine.js`、`style.css`、`index.html`、`data/seed.json`、`tools/`、`tests/`），就用 `tools/bump_version.py` 自动把 patch 版本号 +1、提交（带 `[skip version]` 标记避免重复递增）并推送回 `main`，随后用新版本构建部署。仅修改 `README.md` 等文档不会触发递增。
+
+本地也可手动操作：
+
+```bash
+python3 tools/bump_version.py --check              # 校验两处版本一致
+python3 tools/bump_version.py --dry-run            # 预览 patch +1
+python3 tools/bump_version.py --level minor        # 只改文件，minor +1
+python3 tools/bump_version.py --commit --push      # 修改并自动提交推送
+```
 
 ## 自动部署
 
-推送到 `main` 分支或手动触发 `.github/workflows/deploy.yml`，工作流校验纯前端产物后自动发布到 GitHub Pages。
+推送到 `main` 分支或手动触发 `.github/workflows/deploy.yml` 后，工作流依次执行：校验版本号 → 代码有变更时自动递增版本号并推送 → 运行前端测试 → 打包产物 → 自动发布到 GitHub Pages。
 
 ## 已知边界
 

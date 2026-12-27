@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -19,7 +19,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 校验纯前端产物
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 校验版本号一致
+        run: python3 tools/bump_version.py --check
+
+      - name: 代码变更时自动递增版本号并推送
+        run: |
+          set -euo pipefail
+          if git log -1 --pretty=%B | grep -q '\[skip version\]'; then
+            echo "当前为版本递增提交，跳过"
+            exit 0
+          fi
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD~1 HEAD)
+          else
+            CHANGED=$(git ls-files)
+          fi
+          echo "本次变更文件："
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -Eq '^(app\.js|engine\.js|style\.css|index\.html|data/seed\.json|tools/|tests/)'; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            python3 tools/bump_version.py --level patch --push
+          else
+            echo "无代码变更（仅文档/配置），不递增版本号"
+          fi
+
+      - name: 运行前端测试
+        run: node tests/pages_api.js
+
+      - name: 校验并收集纯前端产物
         run: |
           test -f index.html
           test -f style.css
@@ -29,6 +61,7 @@ jobs:
           mkdir -p _site/data
           cp index.html style.css app.js engine.js _site/
           cp data/seed.json _site/data/
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
