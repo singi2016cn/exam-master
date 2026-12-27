@@ -37,6 +37,7 @@ console.error = function (...args) {
   _origConsoleError.apply(console, args);
 };
 async function api(path, opts = {}) {
+  if (window.LOCAL_API) return window.LOCAL_API(path, opts);
   const cfg = Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts);
   try {
     const r = await fetch(path, cfg);
