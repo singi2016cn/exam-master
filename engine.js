@@ -5,7 +5,7 @@
  * 全内置、离线运行；错误上报可选配置本机浏览器 token 直连 GitHub API 自动建单，
  * 未配置时自动降级为预填发布页；token 仅存本机浏览器，绝不写入仓库。
  */
-window.APP_VERSION = '1.0.0';
+window.APP_VERSION = '1.0.1';
 
 (function () {
   'use strict';
