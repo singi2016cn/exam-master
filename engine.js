@@ -5,6 +5,8 @@
  * 全内置、离线运行；错误上报可选配置本机浏览器 token 直连 GitHub API 自动建单，
  * 未配置时自动降级为预填发布页；token 仅存本机浏览器，绝不写入仓库。
  */
+window.APP_VERSION = '1.0.0';
+
 (function () {
   'use strict';
   const KEY = 'exam_master_local_v1';
@@ -666,7 +668,8 @@
       console_errors: ctx.console_errors || [], network_errors: ctx.network_errors || [],
       environment: { url: ctx.url || '', viewport: ctx.viewport || {},
         user_agent: ctx.user_agent || '', locale: ctx.locale || '',
-        timezone: ctx.timezone || '', state_hash: ctx.state_hash || '' },
+        timezone: ctx.timezone || '', app_version: ctx.app_version || '',
+        state_hash: ctx.state_hash || '' },
     } };
   }
 
@@ -820,7 +823,7 @@
         paper_count: DB.papers.filter((x) => x.exam_id === e.id).length,
       }));
       return { exams, new_reports: DB.error_reports.filter((r) => r.status === 'new').length,
-        offline: true, issue_auto: !!readToken(),
+        offline: true, issue_auto: !!readToken(), version: window.APP_VERSION || '1.0.0',
         issue_url: 'https://github.com/' + ISSUE_REPO + '/issues' };
     }
     if (method === 'GET' && p === '/api/exams') return localApi('/api/bootstrap', opts);

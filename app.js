@@ -2,6 +2,7 @@
 const S = {
   view: 'overview', exams: [], examId: '', exam: null, mastery: null,
   reports: [], issueUrl: 'https://github.com/singi2016cn/exam-master/issues', issueAuto: false,
+  version: window.APP_VERSION || '1.0.0',
   attempt: null, qIndex: 0, timerId: null, endAt: 0,
   sessionStart: Date.now(), actionLog: [], consoleErrors: [], networkErrors: [],
   searchedText: '', searchedSources: [], pendingContext: null, pendingReportId: '',
@@ -88,6 +89,8 @@ async function init() {
 async function bootstrap() {
   const d = await api('/api/bootstrap');
   S.exams = d.exams;
+  if (d.version) S.version = d.version;
+  if ($('app-version')) $('app-version').textContent = 'v' + S.version;
   if (d.issue_url) S.issueUrl = d.issue_url;
   S.issueAuto = !!d.issue_auto;
   $('rm-send').textContent = S.issueAuto ? '提交上报并自动建 Issue' : '提交上报并打开发布页';
@@ -654,6 +657,7 @@ function collectContext() {
     client_ts: new Date().toISOString(),
     url: location.href, viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
     user_agent: navigator.userAgent, locale: navigator.language, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    app_version: S.version,
     action_log: S.actionLog.slice(-40),
     console_errors: S.consoleErrors.slice(-20),
     network_errors: S.networkErrors.slice(-20),
