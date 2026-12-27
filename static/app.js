@@ -854,24 +854,38 @@ async function openReplay(rid) {
 // 6. 本地与反馈
 // --------------------------------------------------------------------------- #
 async function renderFeedback() {
+  const isStatic = !!window.LOCAL_API;
   $('view-feedback').innerHTML = `
     <div class="card">
       <h2>纯本地 · 全内置</h2>
       <p class="muted">不联网、不依赖任何外部服务或密钥。项目 <code>seed/</code> 已内置 2026 初级会计考纲文字版、考试规则与题型分值、两本自编教材（约 9 万字）、31 个知识点与 98 道原创客观题；大纲检索、结构化考点生成、按掌握度组卷、错题专项循环、场景还原与 Issue 生成全部在本地完成。</p>
       <div class="btn-row">
-        <span class="tag ok">离线可用</span><span class="tag brand">Python 标准库 + SQLite</span>
+        <span class="tag ok">离线可用</span><span class="tag brand">${isStatic ? 'IndexedDB + localStorage 缓存' : 'Python 标准库 + SQLite'}</span>
         <span class="tag">零第三方依赖</span>
       </div>
     </div>
     <div class="card">
+      <div class="card-head"><h2>数据存储与缓存</h2><span class="tag brand">${isStatic ? '浏览器端数据库' : '本地 SQLite'}</span></div>
+      <div id="fb-storage"><p class="muted">正在读取存储状态…</p></div>
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="fb-storage-refresh">刷新存储状态</button>
+        <button class="btn" id="fb-export">导出本地数据（JSON）</button>
+        ${isStatic ? '<button class="btn btn-danger" id="fb-reset">重置为内置数据</button>' : ''}
+      </div>
+    </div>
+    <div class="card">
       <h2>靠 Issue 与反馈迭代</h2>
-      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场并自动创建带 <code>bug</code> 标签的 GitHub Issue；到「错误上报与还原」可还原当时界面、启动复现会话，或对任意上报重新提交 Issue / 复制正文。</p>
+      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场并${isStatic ? '生成预填好标题和正文的 GitHub Issue 发布页' : '自动创建带 <code>bug</code> 标签的 GitHub Issue'}；到「错误上报与还原」可还原当时界面、启动复现会话，或对任意上报重新提交 Issue / 复制正文。</p>
       <div class="btn-row">
         <button class="btn btn-primary" id="fb-issues">查看 Issue 列表</button>
         <button class="btn" id="fb-new-issue">提一个新 Issue</button>
-        <button class="btn" id="fb-export">导出本地数据（JSON）</button>
       </div>
     </div>
+    ${isStatic ? `
+    <div class="card">
+      <h2>关于静态版的数据存储</h2>
+      <p class="muted">静态版以浏览器 <strong>IndexedDB</strong> 作为主数据库保存考试、掌握度、错题、答题记录与上报快照，<strong>localStorage</strong> 作为同步缓存与降级回退；旧版缓存会自动迁移到 IndexedDB。数据仅存在于当前浏览器设备，清除站点数据会一并清除；换设备可用上方「导出本地数据（JSON）」备份。</p>
+    </div>` : `
     <div class="card">
       <div class="card-head"><h2>自动建单配置（可选）</h2>
         <span class="tag ${S.issueAuto ? 'ok' : 'warn'}">${S.issueAuto ? '已启用自动建单' : '预填发布页模式'}</span></div>
@@ -886,9 +900,26 @@ async function renderFeedback() {
     <div class="card">
       <h2>数据说明</h2>
       <p class="muted">所有考试、大纲、知识点掌握度、错题、答题记录与错误上报快照均保存在项目 <code>data/app.db</code>（SQLite），不会上传。导出的 JSON 可用于备份，或随 Issue 分享排障线索；快照不含任何鉴权信息。</p>
-    </div>`;
+    </div>`}`;
   $('fb-issues').onclick = () => window.open(S.issueUrl, '_blank');
   $('fb-new-issue').onclick = () => window.open(S.issueUrl + '/new/choose', '_blank');
+  const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB'
+    : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+  const loadStorage = async () => {
+    try {
+      const st = await api('/api/storage/status');
+      const c = st.counts || {};
+      const quota = st.quota ? ` · 浏览器已用 ${fmtBytes(st.quota.usage)} / 配额 ${fmtBytes(st.quota.quota)}` : '';
+      $('fb-storage').innerHTML = `
+        <div class="btn-row" style="margin-bottom:8px">
+          <span class="tag ok">${esc(st.mode)}</span>
+          ${st.primary === 'indexeddb' ? '<span class="tag">同步缓存已启用</span>' : ''}
+        </div>
+        <p class="small muted">存储位置：<code>${esc(st.database)}</code>${st.cache_key ? `；缓存键：<code>${esc(st.cache_key)}</code>` : ''}${quota}</p>
+        <p class="small muted">当前数据：${c.exams || 0} 场考试 · ${c.knowledge_points || 0} 个知识点 · ${c.questions || 0} 道题 · ${c.attempts || 0} 次答题 · ${c.error_reports || 0} 条上报（${fmtBytes(st.size_bytes || 0)}${st.last_saved_at ? '，最后写入 ' + esc(st.last_saved_at) : ''}）</p>`;
+    } catch (e) { $('fb-storage').innerHTML = `<p class="err-box">读取存储状态失败：${esc(e.message)}</p>`; }
+  };
+  $('fb-storage-refresh').onclick = loadStorage;
   $('fb-export').onclick = async () => {
     try {
       const d = await api('/api/data/export');
@@ -900,5 +931,16 @@ async function renderFeedback() {
       toast('本地数据已导出');
     } catch (e) { toast('导出失败：' + e.message); }
   };
+  if (isStatic) {
+    $('fb-reset').onclick = async () => {
+      if (!confirm('确定清空当前浏览器中的学习记录并恢复为内置 98 题初始数据吗？此操作不可撤销，建议先导出 JSON 备份。')) return;
+      try {
+        const d = await api('/api/data/reset', { method: 'POST', body: JSON.stringify({}) });
+        toast('已重置为内置数据：' + d.exams + ' 场考试 / ' + d.questions + ' 道题');
+        await bootstrap(); renderView(); loadStorage();
+      } catch (e) { toast('重置失败：' + e.message); }
+    };
+  }
+  await loadStorage();
 }
 init();

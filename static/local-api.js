@@ -1,22 +1,161 @@
 /* 考试精通 · 浏览器端引擎（GitHub Pages 静态版）
- * 与 server.py / engine.py 的 API 契约一致，数据持久化在 localStorage。
+ * 与 server.py / engine.py 的 API 契约一致。
+ * 存储分层：IndexedDB 作为主数据库（容量大、异步事务、顺序写入），
+ * localStorage 作为同步缓存与降级回退；旧版 localStorage 数据自动迁移到 IndexedDB。
  * 全内置、离线运行；错误上报自动生成预填 GitHub Issue 发布页，不持有任何密钥。
  */
 (function () {
   'use strict';
   const KEY = 'exam_master_local_v1';
+  const IDB_NAME = 'exam_master_db';
+  const IDB_STORE = 'kv';
+  const IDB_KEY = 'state';
   const ISSUE_REPO = 'singi2016cn/exam-master';
   const MAX_ISSUE_URL_LENGTH = 7000;
   const MASTERED_LEVEL = 5;
   const QTYPES = ['单选', '多选', '判断'];
   let DB = null;
   let initPromise = null;
+  let STORE_MODE = 'localStorage';
+  let CACHE_OK = true;
+  let lastSavedAt = '';
+  let lastSize = 0;
+  let writeQueue = Promise.resolve();
 
   const nowIso = () => new Date().toISOString().slice(0, 19);
   const uid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const normAns = (a) => String(Array.isArray(a) ? a.join('') : (a || ''))
     .toUpperCase().replace(/[,，\s]/g, '').split('').sort().join('');
+
+  // ------------------------------------------------------------------------- #
+  // 存储层：IndexedDB 主库 + localStorage 缓存/降级
+  // ------------------------------------------------------------------------- #
+  function idbOpen() {
+    return new Promise((resolve) => {
+      const factory = typeof indexedDB === 'undefined' ? null : indexedDB;
+      if (!factory) return resolve(null);
+      let req;
+      try { req = factory.open(IDB_NAME, 1); }
+      catch (_) { return resolve(null); }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    });
+  }
+
+  async function idbGet() {
+    const conn = await idbOpen();
+    if (!conn) return null;
+    return new Promise((resolve) => {
+      let req;
+      try {
+        const tx = conn.transaction(IDB_STORE, 'readonly');
+        req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+      } catch (_) { conn.close(); return resolve(null); }
+      req.onsuccess = () => { conn.close(); resolve(req.result || null); };
+      req.onerror = () => { conn.close(); resolve(null); };
+    });
+  }
+
+  async function idbSet(text) {
+    const conn = await idbOpen();
+    if (!conn) throw new Error('IndexedDB 不可用');
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = conn.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(text, IDB_KEY);
+        tx.oncomplete = () => { conn.close(); resolve(); };
+        tx.onerror = () => { conn.close(); reject(new Error('IndexedDB 写入失败')); };
+        tx.onabort = () => { conn.close(); reject(new Error('IndexedDB 事务中止')); };
+      } catch (e) { conn.close(); reject(e); }
+    });
+  }
+
+  async function idbClear() {
+    const conn = await idbOpen();
+    if (!conn) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = conn.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(IDB_KEY);
+        tx.oncomplete = () => { conn.close(); resolve(true); };
+        tx.onerror = () => { conn.close(); resolve(false); };
+      } catch (_) { conn.close(); resolve(false); }
+    });
+  }
+
+  function cacheRead() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+
+  function cacheWrite(text) {
+    try { localStorage.setItem(KEY, text); CACHE_OK = true; }
+    catch (_) { CACHE_OK = false; }  // 缓存超额时仍由 IndexedDB 主库保存
+  }
+
+  function save() {
+    const text = JSON.stringify(DB);
+    lastSavedAt = nowIso();
+    lastSize = text.length;
+    cacheWrite(text);  // 同步缓存，保证即时回显与降级可用
+    if (STORE_MODE === 'indexeddb') {
+      const snapshot = text;
+      writeQueue = writeQueue.then(() => idbSet(snapshot)).catch(() => {
+        STORE_MODE = 'localStorage';  // 主库异常时退回缓存模式
+      });
+    }
+  }
+
+  async function flushWrites() { await writeQueue; }
+
+  async function storageStatus() {
+    await flushWrites();
+    let quota = null;
+    try {
+      if (navigator && navigator.storage && navigator.storage.estimate) {
+        const e = await navigator.storage.estimate();
+        quota = { usage: e.usage || 0, quota: e.quota || 0 };
+      }
+    } catch (_) {}
+    return {
+      mode: STORE_MODE === 'indexeddb' ? 'IndexedDB 主库 + localStorage 缓存'
+        : (CACHE_OK ? 'localStorage 缓存（IndexedDB 不可用）' : '仅内存（浏览器禁止本地存储）'),
+      primary: STORE_MODE,
+      cache_ok: CACHE_OK,
+      database: IDB_NAME + '/' + IDB_STORE,
+      cache_key: KEY,
+      size_bytes: lastSize,
+      last_saved_at: lastSavedAt,
+      quota,
+      counts: {
+        exams: DB.exams.length, questions: DB.questions.length,
+        knowledge_points: DB.knowledge_points.length, papers: DB.papers.length,
+        attempts: DB.attempts.length, error_reports: DB.error_reports.length,
+      },
+    };
+  }
+
+  async function resetData() {
+    await flushWrites();
+    const seed = await fetch('data/seed.json').then((r) => {
+      if (!r.ok) throw new Error('无法加载 data/seed.json');
+      return r.json();
+    });
+    DB = fromSeed(seed);
+    try { localStorage.removeItem(KEY); } catch (_) {}
+    await idbClear();
+    save();
+    await flushWrites();
+    return { ok: true, exams: DB.exams.length, questions: DB.questions.length };
+  }
 
   function fromSeed(seed) {
     const db = {
@@ -38,25 +177,31 @@
     return db;
   }
 
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(DB)); }
-    catch (e) { console.error('本地存储写入失败（可能超出配额）', e); }
-  }
-
   function init() {
     if (DB) return Promise.resolve(DB);
     if (!initPromise) {
-      initPromise = fetch('data/seed.json').then((r) => {
-        if (!r.ok) throw new Error('无法加载 data/seed.json');
-        return r.json();
-      }).then((seed) => {
+      initPromise = (async () => {
+        const seed = await fetch('data/seed.json').then((r) => {
+          if (!r.ok) throw new Error('无法加载 data/seed.json');
+          return r.json();
+        });
+        const conn = await idbOpen();
+        if (conn) { conn.close(); STORE_MODE = 'indexeddb'; }
+        const cached = cacheRead();
         let stored = null;
-        try { stored = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (_) {}
+        const idbText = STORE_MODE === 'indexeddb' ? await idbGet() : null;
+        if (idbText) {
+          try { stored = JSON.parse(idbText); } catch (_) {}
+        } else if (cached && cached.exams && cached.exams.length) {
+          // 首次打开或 IndexedDB 为空：优先迁移旧版 localStorage 数据
+          stored = cached;
+        }
         DB = (stored && stored.exams && stored.exams.length) ? stored : fromSeed(seed);
         if (!DB.syllabus_text) DB.syllabus_text = seed.syllabus_text || '';
         save();
+        await flushWrites();
         return DB;
-      });
+      })();
     }
     return initPromise;
   }
@@ -757,6 +902,8 @@
         papers: clone(DB.papers), attempts: clone(DB.attempts),
         wrong_records: clone(DB.wrong_records), error_reports: clone(DB.error_reports) };
     }
+    if (p === '/api/storage/status' && method === 'GET') return storageStatus();
+    if (p === '/api/data/reset' && method === 'POST') return resetData();
     fail('接口不存在: ' + method + ' ' + p);
   }
 

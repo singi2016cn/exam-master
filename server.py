@@ -285,9 +285,28 @@ class Handler(BaseHTTPRequestHandler):
                                  (str(body.get("status", "fixed")), now_iso(), rid))
                 return self._send(200, {"ok": True})
 
-        # ---------- 本地数据导出 ----------
+        # ---------- 本地数据导出与存储状态 ----------
         if method == "GET" and path == "/api/data/export":
             return self._send(200, engine.export_data())
+
+        if method == "GET" and path == "/api/storage/status":
+            from db import DATA_DIR
+            db_path = DATA_DIR / "app.db"
+            tables = ["exams", "syllabi", "knowledge_points", "questions",
+                      "papers", "attempts", "wrong_records", "error_reports"]
+            with connect() as conn:
+                counts = {t: conn.execute("SELECT count(*) c FROM " + t).fetchone()["c"] for t in tables}
+            return self._send(200, {
+                "mode": "SQLite 本地数据库",
+                "primary": "sqlite",
+                "cache_ok": True,
+                "database": "data/app.db",
+                "cache_key": "",
+                "size_bytes": db_path.stat().st_size if db_path.is_file() else 0,
+                "last_saved_at": "",
+                "quota": None,
+                "counts": counts,
+            })
 
         return self._send(404, {"error": "接口不存在: " + method + " " + path})
 
