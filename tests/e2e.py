@@ -133,18 +133,18 @@ def test_issue_logic():
     """本机单测：token 读取、自动建单成功/失败与预填 URL 超长降级。"""
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        (root / ".env.local").write_text("# 本地密钥\nGITHUB_ISSUE_TOKEN=ghp_local_test\n", encoding="utf-8")
+        (root / ".env.local").write_text("# 本地密钥\nGITHUB_ISSUE_TOKEN=tok_local_test\n", encoding="utf-8")
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(engine, "BASE", root), \
                 mock.patch.object(engine, "DATA_DIR", root):
-            assert engine.load_issue_token() == "ghp_local_test"
+            assert engine.load_issue_token() == "tok_local_test"
         (root / ".env.local").unlink()
         (root / "data").mkdir()
-        (root / "data" / "github_issue_token.txt").write_text("ghp_file_test\n", encoding="utf-8")
+        (root / "data" / "github_issue_token.txt").write_text("tok_file_test\n", encoding="utf-8")
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(engine, "BASE", root), \
                 mock.patch.object(engine, "DATA_DIR", root / "data"):
-            assert engine.load_issue_token() == "ghp_file_test"
-        with mock.patch.dict(os.environ, {"GITHUB_ISSUE_TOKEN": "ghp_env_test"}):
-            assert engine.load_issue_token() == "ghp_env_test"
+            assert engine.load_issue_token() == "tok_file_test"
+        with mock.patch.dict(os.environ, {"GITHUB_ISSUE_TOKEN": "tok_env_test"}):
+            assert engine.load_issue_token() == "tok_env_test"
 
     with engine.connect() as conn:
         rid = conn.execute("SELECT id FROM error_reports ORDER BY created_at DESC LIMIT 1").fetchone()["id"]
@@ -161,19 +161,19 @@ def test_issue_logic():
 
     with mock.patch.object(engine.urllib.request, "urlopen", return_value=FakeResp(
             {"html_url": "https://github.com/singi2016cn/exam-master/issues/42", "number": 42})) as m:
-        ok = engine.submit_issue(rid, "ghp_test")
+        ok = engine.submit_issue(rid, "tok_test")
         assert ok["mode"] == "created" and ok["number"] == 42, ok
         req = m.call_args[0][0]
-        assert req.get_header("Authorization") == "Bearer ghp_test"
+        assert req.get_header("Authorization") == "Bearer tok_test"
         assert json.loads(req.data.decode("utf-8"))["labels"] == ["bug"]
     with engine.connect() as conn:
         assert conn.execute("SELECT issue_url FROM error_reports WHERE id=?", (rid,)).fetchone()["issue_url"].endswith("/42")
 
     err = urllib.error.HTTPError("https://api.github.com", 401, "Bad credentials", {}, io.BytesIO(b'{"message":"Bad credentials"}'))
     with mock.patch.object(engine.urllib.request, "urlopen", side_effect=err):
-        fail = engine.submit_issue(rid, "ghp_bad")
+        fail = engine.submit_issue(rid, "tok_bad")
         assert fail["mode"] == "prefill" and "401" in fail["reason"], fail
-        assert "ghp_bad" not in json.dumps(fail, ensure_ascii=False)
+        assert "tok_bad" not in json.dumps(fail, ensure_ascii=False)
 
     # 超长上下文时预填 URL 必须自动降级到 7000 以内
     long_ctx = {"action_log": [{"action": "answer", "payload": "x" * 200}] * 80}
