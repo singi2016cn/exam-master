@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>考试精通 · 从大纲到完全掌握</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">考</div>
+      <div>
+        <div class="brand-title">考试精通</div>
+        <div class="brand-sub">掌握式模拟考试系统</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <button data-view="overview" class="active">📊 考试总览</button>
+      <button data-view="syllabus">📚 大纲与组卷</button>
+      <button data-view="exam">✍️ 模拟考试</button>
+      <button data-view="mastery">🎯 错题与掌握度</button>
+      <button data-view="reports">🛠️ 错误上报与还原</button>
+      <button data-view="settings">⚙️ 设置</button>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="llm-badge" class="badge">本地规则引擎</div>
+      <div class="hint">数据保存在本地 SQLite</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="view-title">考试总览</h1>
+        <p id="view-sub" class="muted">创建考试，自动搜集大纲，生成试卷，循环攻克直到完全掌握</p>
+      </div>
+      <select id="exam-select" class="select" aria-label="选择考试"></select>
+    </header>
+
+    <section id="view-overview" class="view active"></section>
+    <section id="view-syllabus" class="view"></section>
+    <section id="view-exam" class="view"></section>
+    <section id="view-mastery" class="view"></section>
+    <section id="view-reports" class="view"></section>
+    <section id="view-settings" class="view"></section>
+  </main>
+</div>
+
+<!-- 考试进行中的全屏答题层 -->
+<div id="exam-session" class="exam-session hidden">
+  <div class="exam-top">
+    <div class="exam-top-left">
+      <span id="es-title" class="exam-title"></span>
+      <span id="es-mode" class="tag"></span>
+    </div>
+    <div class="exam-top-right">
+      <span id="es-timer" class="timer">--:--</span>
+      <button id="es-report" class="btn btn-danger">⚠️ 上报错误</button>
+      <button id="es-exit" class="btn btn-ghost">退出</button>
+    </div>
+  </div>
+  <div class="exam-body">
+    <div class="exam-question-panel">
+      <div id="es-progress" class="muted"></div>
+      <div id="es-question" class="question-card"></div>
+      <div class="exam-actions">
+        <button id="es-prev" class="btn">上一题</button>
+        <button id="es-flag" class="btn btn-ghost">🚩 标记</button>
+        <button id="es-next" class="btn">下一题</button>
+        <button id="es-submit" class="btn btn-primary">交卷并判分</button>
+      </div>
+    </div>
+    <aside class="exam-nav">
+      <div class="exam-nav-title">答题卡</div>
+      <div id="es-cards" class="card-grid"></div>
+      <div class="exam-nav-legend">
+        <span><i class="dot done"></i>已答</span><span><i class="dot current"></i>当前</span>
+        <span><i class="dot flagged"></i>标记</span>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- 错误上报弹窗 -->
+<div id="report-modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>⚠️ 考试过程错误上报</h3>
+      <button id="rm-close" class="btn btn-ghost">✕</button>
+    </div>
+    <p class="muted">写下你遇到的问题，系统会自动附带当前考试上下文，开发时可按快照还原现场。</p>
+    <div class="form-row">
+      <div><label>问题类型</label>
+      <select id="rm-category" class="select">
+        <option>题目内容</option><option>选项显示</option><option>计时异常</option>
+        <option>提交/判分</option><option>页面交互</option><option>其他</option>
+      </select></div>
+      <div><label>严重程度</label>
+      <select id="rm-severity" class="select">
+        <option value="normal">一般</option><option value="high">影响作答</option><option value="blocker">无法继续</option>
+      </select></div>
+    </div>
+    <label>具体描述（必填）</label>
+    <textarea id="rm-desc" rows="3" placeholder="例如：点击下一题后计时器跳变 / 选项 C 显示错位 / 交卷后分数与解析不一致"></textarea>
+    <details class="ctx-preview" open>
+      <summary>将自动上报的上下文（点击展开/收起）</summary>
+      <pre id="rm-context"></pre>
+    </details>
+    <div class="modal-actions">
+      <button id="rm-cancel" class="btn">取消</button>
+      <button id="rm-send" class="btn btn-primary">提交上报</button>
+    </div>
+  </div>
+</div>
+
+<!-- 场景还原弹窗 -->
+<div id="replay-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <h3>🔍 考试场景还原</h3>
+      <button id="rp-close" class="btn btn-ghost">✕</button>
+    </div>
+    <div id="rp-content"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
