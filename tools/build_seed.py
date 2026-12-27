@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""构建 GitHub Pages 静态站点：把 seed/ 题库与考纲转成 JSON，并打包浏览器端引擎。
+"""辅助脚本：从 seed/ 原始资料与题库生成前端直接读取的 data/seed.json。
 
-用法：python3 build_site.py
-输出：dist/（可直接用任意静态服务器托管）
+仅用于离线维护内置数据，系统运行时不需要 Python。
+用法：python3 tools/build_seed.py
 """
 from __future__ import annotations
 
 import json
-import shutil
+import re
 from pathlib import Path
 
-from import_seed import parse_bank
-
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parent.parent
 SEED = BASE / "seed"
-STATIC = BASE / "static"
-DIST = BASE / "dist"
+OUT = BASE / "data" / "seed.json"
+
+HEAD_RE = re.compile(r"^###\s+([A-Z]{2}-\d{3})\s*｜\s*(K\d{3})\s*｜\s*(\S+)\s*｜\s*难度\s*(\d)")
+OPT_RE = re.compile(r"^-\s+([A-D])\.\s*(.+)$")
 
 SUBJECTS = [
     {
@@ -27,7 +27,6 @@ SUBJECTS = [
         "pass_score": 60,
         "partial_multi": 0,
         "bank": "经济法基础-题库.md",
-        "prefix": "JJ",
     },
     {
         "id": "exam-cjkjsw",
@@ -38,17 +37,57 @@ SUBJECTS = [
         "pass_score": 60,
         "partial_multi": 0,
         "bank": "初级会计实务-题库.md",
-        "prefix": "SW",
     },
 ]
 
 
-def main() -> None:
-    if DIST.exists():
-        shutil.rmtree(DIST)
-    DIST.mkdir(parents=True)
-    (DIST / "data").mkdir()
+def parse_bank(path: Path) -> list[dict]:
+    """解析 Markdown 题库，返回题目字典列表。"""
+    questions = []
+    cur = None
+    mode = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        m = HEAD_RE.match(s)
+        if m:
+            if cur:
+                questions.append(cur)
+            cur = {
+                "code": m.group(1), "kp_code": m.group(2), "qtype": m.group(3),
+                "difficulty": int(m.group(4)), "stem": "", "options": [],
+                "answer": "", "explanation": "", "source": "",
+            }
+            mode = None
+            continue
+        if cur is None:
+            continue
+        if s.startswith("**题干**："):
+            cur["stem"] = s.replace("**题干**：", "", 1).strip()
+            mode = None
+        elif s.startswith("**答案："):
+            am = re.search(r"\*\*答案：([A-D]+)\*\*", s)
+            if am:
+                cur["answer"] = am.group(1)
+            mode = None
+        elif s.startswith("**解析**："):
+            cur["explanation"] = s.replace("**解析**：", "", 1).strip()
+            mode = "explain"
+        elif s.startswith("**出处**："):
+            cur["source"] = s.replace("**出处**：", "", 1).strip()
+            mode = None
+        elif mode == "explain" and s and not s.startswith("**") and not s.startswith("###"):
+            cur["explanation"] += "\n" + s
+        else:
+            om = OPT_RE.match(s)
+            if om:
+                cur["options"].append({"key": om.group(1), "text": om.group(2).strip()})
+                mode = "options"
+    if cur:
+        questions.append(cur)
+    return [q for q in questions if q["stem"] and q["answer"] and q["options"]]
 
+
+def main() -> None:
     meta = {p["id"]: p for p in json.loads((SEED / "state.json").read_text(encoding="utf-8"))["points"]}
     syllabus_text = (SEED / "2026年度考试大纲_文字版.txt").read_text(encoding="utf-8", errors="replace")
     start = syllabus_text.find("初级会计专业技术资格考试大纲")
@@ -106,19 +145,9 @@ def main() -> None:
         exams.append(exam)
 
     seed = {"version": 1, "generated": "2026-12-27", "syllabus_text": syllabus_snippet, "exams": exams}
-    (DIST / "data" / "seed.json").write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
-
-    for name in ("style.css", "app.js", "local-api.js"):
-        shutil.copy(STATIC / name, DIST / name)
-
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
-    html = html.replace('href="/static/style.css"', 'href="style.css"')
-    html = html.replace('<script src="/static/app.js"></script>',
-                        '<script src="local-api.js"></script>\n<script src="app.js"></script>')
-    html = html.replace("数据保存在本地 SQLite", "数据保存在浏览器本地")
-    (DIST / "index.html").write_text(html, encoding="utf-8")
-
-    print("dist built:", len(exams), "exams,",
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
+    print("seed built:", OUT, len(exams), "exams,",
           sum(len(e["questions"]) for e in exams), "questions,",
           sum(len(e["knowledge_points"]) for e in exams), "knowledge points")
 

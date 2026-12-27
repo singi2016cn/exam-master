@@ -1,12 +1,14 @@
 /* 考试精通 · 浏览器端引擎（GitHub Pages 静态版）
- * 与 server.py / engine.py 的 API 契约一致。
+ * 纯前端唯一业务引擎，API 路径沿用统一约定，便于测试与迁移。
  * 存储分层：IndexedDB 作为主数据库（容量大、异步事务、顺序写入），
  * localStorage 作为同步缓存与降级回退；旧版 localStorage 数据自动迁移到 IndexedDB。
- * 全内置、离线运行；错误上报自动生成预填 GitHub Issue 发布页，不持有任何密钥。
+ * 全内置、离线运行；错误上报可选配置本机浏览器 token 直连 GitHub API 自动建单，
+ * 未配置时自动降级为预填发布页；token 仅存本机浏览器，绝不写入仓库。
  */
 (function () {
   'use strict';
   const KEY = 'exam_master_local_v1';
+  const TOKEN_KEY = 'exam_master_issue_token';
   const IDB_NAME = 'exam_master_db';
   const IDB_STORE = 'kv';
   const IDB_KEY = 'state';
@@ -21,6 +23,21 @@
   let lastSavedAt = '';
   let lastSize = 0;
   let writeQueue = Promise.resolve();
+  let memoryToken = '';
+
+  function readToken() {
+    try { return (localStorage.getItem(TOKEN_KEY) || memoryToken || '').trim(); }
+    catch (_) { return memoryToken; }
+  }
+  function writeToken(value) {
+    const token = String(value || '').trim();
+    memoryToken = token;
+    try {
+      if (token) localStorage.setItem(TOKEN_KEY, token);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch (_) { /* 浏览器禁用存储时仅保留内存态 */ }
+    return token;
+  }
 
   const nowIso = () => new Date().toISOString().slice(0, 19);
   const uid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -751,6 +768,40 @@
       omitted_actions: chosen.omitted_actions, labels: ['bug'], report_id: rid };
   }
 
+  async function submitIssueDirect(rid, draft, token) {
+    const result = Object.assign({}, draft, { mode: 'prefill', number: null, reason: '' });
+    if (!token) {
+      result.reason = '未配置本机浏览器 GitHub token，已生成预填发布页；点「Submit new issue」即可提交';
+      return result;
+    }
+    let resp;
+    try {
+      resp = await fetch('https://api.github.com/repos/' + ISSUE_REPO + '/issues', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify({ title: draft.title, body: draft.body, labels: ['bug'] }),
+      });
+    } catch (e) {
+      result.reason = '自动建单失败：' + String(e);
+      return result;
+    }
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok || !data.html_url) {
+      result.reason = 'GitHub API 返回 ' + resp.status + (data.message ? '：' + data.message : '');
+      return result;
+    }
+    const report = DB.error_reports.find((x) => x.id === rid);
+    if (report) { report.issue_url = data.html_url; report.updated_at = nowIso(); save(); }
+    return Object.assign({}, result, { mode: 'created', html_url: data.html_url,
+      number: typeof data.number === 'number' ? data.number : null, reason: '' });
+  }
+
   // ------------------------------------------------------------------------- #
   // 路由分发
   // ------------------------------------------------------------------------- #
@@ -769,7 +820,7 @@
         paper_count: DB.papers.filter((x) => x.exam_id === e.id).length,
       }));
       return { exams, new_reports: DB.error_reports.filter((r) => r.status === 'new').length,
-        offline: true, issue_auto: false,
+        offline: true, issue_auto: !!readToken(),
         issue_url: 'https://github.com/' + ISSUE_REPO + '/issues' };
     }
     if (method === 'GET' && p === '/api/exams') return localApi('/api/bootstrap', opts);
@@ -882,9 +933,7 @@
       if (method === 'GET' && !sub) return restoreScene(rid);
       if (method === 'GET' && sub === 'issue') return buildIssue(rid);
       if (method === 'POST' && sub === 'issue/submit') {
-        const draft = buildIssue(rid);
-        return Object.assign({}, draft, { mode: 'prefill', number: null,
-          reason: '静态版不在浏览器保存 GitHub token，已生成预填发布页；点「Submit new issue」即可完成提交，或复制正文手动提交' });
+        return submitIssueDirect(rid, buildIssue(rid), readToken());
       }
       if (method === 'POST' && sub === 'replay') return makeReplayAttempt(rid);
       if (method === 'POST' && sub === 'status') {
@@ -904,6 +953,13 @@
     }
     if (p === '/api/storage/status' && method === 'GET') return storageStatus();
     if (p === '/api/data/reset' && method === 'POST') return resetData();
+    if (p === '/api/settings' && method === 'GET') {
+      return { has_token: !!readToken(), issue_auto: !!readToken() };
+    }
+    if (p === '/api/settings' && method === 'POST') {
+      writeToken(body.token);
+      return { has_token: !!readToken(), issue_auto: !!readToken() };
+    }
     fail('接口不存在: ' + method + ' ' + p);
   }
 

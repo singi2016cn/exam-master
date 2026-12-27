@@ -1,12 +1,14 @@
 __pycache__/
 *.py[cod]
 .DS_Store
-data/
+# 前端运行时种子数据需要入库；其余本地数据不入库
+data/*
+!data/seed.json
 dist/
 *.db
 *.db-shm
 *.db-wal
-# 自动建单用的本地 GitHub token（绝不入库）
+# 自动建单用的本地 token（绝不入库）
 .env.local
 .env.*.local
 *.token

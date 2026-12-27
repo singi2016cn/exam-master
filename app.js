@@ -37,24 +37,8 @@ console.error = function (...args) {
   _origConsoleError.apply(console, args);
 };
 async function api(path, opts = {}) {
-  if (window.LOCAL_API) return window.LOCAL_API(path, opts);
-  const cfg = Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts);
-  try {
-    const r = await fetch(path, cfg);
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      S.networkErrors.push({ t: new Date().toISOString(), url: path, method: cfg.method || 'GET',
-        status: r.status, error: data.error || r.statusText });
-      throw new Error(data.error || ('HTTP ' + r.status));
-    }
-    return data;
-  } catch (e) {
-    if (!/^HTTP/.test(e.message) && !e.userMessage) {
-      S.networkErrors.push({ t: new Date().toISOString(), url: path,
-        method: cfg.method || 'GET', error: String(e) });
-    }
-    throw e;
-  }
+  if (!window.LOCAL_API) throw new Error('浏览器端引擎未加载（engine.js）');
+  return window.LOCAL_API(path, opts);
 }
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 
@@ -757,7 +741,7 @@ function showIssueDone(p) {
     <ul class="timeline" style="padding-left:18px;margin:6px 0 10px">
       <li>上报 ID：<code>${esc(p.reportId)}</code> · 标题：${esc(p.title)}</li>
       <li>${p.created
-        ? '已通过本地 token 调用 GitHub API 自动建单（标签 <code>bug</code>），问题类型、描述与完整冻结上下文已写入正文，不受 URL 长度限制。'
+        ? '已通过本机浏览器 token 直连 GitHub API 自动建单（标签 <code>bug</code>），问题类型、描述与完整冻结上下文已写入正文，不受 URL 长度限制。'
         : '已打开 GitHub 新建 Issue 页并预填标题与正文（标签 <code>bug</code>），点「Submit new issue」即可完成提交。'}</li>
       ${p.reason ? `<li class="err-box">自动建单未执行：${esc(p.reason)}（token 未配置、失效或网络异常时自动降级，不影响上报保存）</li>` : ''}
       ${p.truncated ? `<li class="err-box">预填模式受 URL 长度限制，已省略较早的 ${p.omitted} 条操作轨迹；自动建单可提交完整快照。</li>` : ''}
@@ -854,53 +838,52 @@ async function openReplay(rid) {
 // 6. 本地与反馈
 // --------------------------------------------------------------------------- #
 async function renderFeedback() {
-  const isStatic = !!window.LOCAL_API;
   $('view-feedback').innerHTML = `
     <div class="card">
-      <h2>纯本地 · 全内置</h2>
-      <p class="muted">不联网、不依赖任何外部服务或密钥。项目 <code>seed/</code> 已内置 2026 初级会计考纲文字版、考试规则与题型分值、两本自编教材（约 9 万字）、31 个知识点与 98 道原创客观题；大纲检索、结构化考点生成、按掌握度组卷、错题专项循环、场景还原与 Issue 生成全部在本地完成。</p>
+      <h2>纯前端 · 全内置</h2>
+      <p class="muted">整个系统只由 HTML / CSS / JavaScript 构成，无后端服务、无数据库服务器，可直接部署到任意静态托管（GitHub Pages、对象存储或本地静态服务器）。项目 <code>data/seed.json</code> 已内置 2026 初级会计考纲文字版、两本自编教材（约 9 万字）、31 个知识点与 98 道原创客观题；大纲检索、按掌握度组卷、错题专项循环、场景还原与 Issue 生成全部在浏览器内完成。</p>
       <div class="btn-row">
-        <span class="tag ok">离线可用</span><span class="tag brand">${isStatic ? 'IndexedDB + localStorage 缓存' : 'Python 标准库 + SQLite'}</span>
-        <span class="tag">零第三方依赖</span>
+        <span class="tag ok">离线可用</span><span class="tag brand">IndexedDB + localStorage 缓存</span>
+        <span class="tag">零后端 · 零第三方依赖</span>
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>数据存储与缓存</h2><span class="tag brand">${isStatic ? '浏览器端数据库' : '本地 SQLite'}</span></div>
+      <div class="card-head"><h2>数据存储与缓存</h2><span class="tag brand">浏览器端数据库</span></div>
       <div id="fb-storage"><p class="muted">正在读取存储状态…</p></div>
       <div class="btn-row" style="margin-top:12px">
         <button class="btn" id="fb-storage-refresh">刷新存储状态</button>
         <button class="btn" id="fb-export">导出本地数据（JSON）</button>
-        ${isStatic ? '<button class="btn btn-danger" id="fb-reset">重置为内置数据</button>' : ''}
+        <button class="btn btn-danger" id="fb-reset">重置为内置数据</button>
       </div>
+      <p class="small muted" style="margin-top:10px">浏览器 <strong>IndexedDB</strong> 为主数据库，<strong>localStorage</strong> 为同步缓存与降级回退；旧版缓存自动迁移。数据仅存当前浏览器设备，换设备可用 JSON 导出备份。</p>
     </div>
     <div class="card">
       <h2>靠 Issue 与反馈迭代</h2>
-      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场并${isStatic ? '生成预填好标题和正文的 GitHub Issue 发布页' : '自动创建带 <code>bug</code> 标签的 GitHub Issue'}；到「错误上报与还原」可还原当时界面、启动复现会话，或对任意上报重新提交 Issue / 复制正文。</p>
+      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场并自动创建带 <code>bug</code> 标签的 GitHub Issue（未配置 token 时生成预填发布页）；到「错误上报与还原」可还原当时界面、启动复现会话，或对任意上报重新提交 Issue / 复制正文。</p>
       <div class="btn-row">
         <button class="btn btn-primary" id="fb-issues">查看 Issue 列表</button>
         <button class="btn" id="fb-new-issue">提一个新 Issue</button>
       </div>
     </div>
-    ${isStatic ? `
     <div class="card">
-      <h2>关于静态版的数据存储</h2>
-      <p class="muted">静态版以浏览器 <strong>IndexedDB</strong> 作为主数据库保存考试、掌握度、错题、答题记录与上报快照，<strong>localStorage</strong> 作为同步缓存与降级回退；旧版缓存会自动迁移到 IndexedDB。数据仅存在于当前浏览器设备，清除站点数据会一并清除；换设备可用上方「导出本地数据（JSON）」备份。</p>
-    </div>` : `
-    <div class="card">
-      <div class="card-head"><h2>自动建单配置（可选）</h2>
-        <span class="tag ${S.issueAuto ? 'ok' : 'warn'}">${S.issueAuto ? '已启用自动建单' : '预填发布页模式'}</span></div>
-      <p class="muted">学习、组卷、判分全程离线；仅在你提交错误上报时，才会用本地 token 调 GitHub API 自动建 Issue。配置方式参考 <code>guilinzipai</code>：</p>
+      <div class="card-head"><h2>自动建单（可选，纯前端直连）</h2>
+        <span id="fb-token-tag" class="tag ${S.issueAuto ? 'ok' : 'warn'}">${S.issueAuto ? '已启用自动建单' : '预填发布页模式'}</span></div>
+      <p class="muted">学习、组卷、判分全程离线；仅在你提交错误上报时，浏览器才会用本机保存的 GitHub token 直连 GitHub API 创建 Issue（同样参考 <code>guilinzipai</code> 的最小权限做法）。未配置、token 失效或断网时自动降级为预填发布页，不影响上报保存。</p>
       <ol class="timeline" style="padding-left:18px">
         <li>GitHub → Settings → Developer settings → <strong>Fine-grained tokens</strong>，Repository access 只选 <code>singi2016cn/exam-master</code>，Permissions 只勾 <code>Issues: Read and write</code>，有效期建议 90 天。</li>
-        <li>在项目根目录新建 <code>.env.local</code>（已被 <code>.gitignore</code> 忽略），写入 <code>GITHUB_ISSUE_TOKEN=&lt;你的 token&gt;</code>；也可设环境变量，或放 <code>data/github_issue_token.txt</code>。</li>
-        <li>重启本地服务即可生效。未配置、token 失效或断网时自动退回 GitHub 预填发布页，功能不会报错。</li>
+        <li>把 token 填在下方并保存，它只保存在当前浏览器的 IndexedDB / localStorage 中，不会写入仓库、不经过任何服务器。</li>
+        <li>建议定期轮换，点「清除 token」即可随时停用自动建单。</li>
       </ol>
-      <p class="small muted">token 只留在本地服务端，绝不写入仓库、不回传前端；请按最小权限配置并定期轮换。</p>
-    </div>
-    <div class="card">
-      <h2>数据说明</h2>
-      <p class="muted">所有考试、大纲、知识点掌握度、错题、答题记录与错误上报快照均保存在项目 <code>data/app.db</code>（SQLite），不会上传。导出的 JSON 可用于备份，或随 Issue 分享排障线索；快照不含任何鉴权信息。</p>
-    </div>`}`;
+      <div class="form-row" style="margin-top:12px">
+        <div><label>GitHub Fine-grained Token</label>
+          <input id="fb-token" type="password" autocomplete="off" placeholder="github_pat_...（仅保存在本机浏览器）"></div>
+      </div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn btn-primary" id="fb-token-save">保存 token</button>
+        <button class="btn" id="fb-token-clear">清除 token</button>
+      </div>
+      <p class="small muted">仅当点击「上报错误」或「自动建 Issue」时，浏览器才会向 <code>api.github.com</code> 发一次创建 Issue 的请求；其余时间完全离线。</p>
+    </div>`;
   $('fb-issues').onclick = () => window.open(S.issueUrl, '_blank');
   $('fb-new-issue').onclick = () => window.open(S.issueUrl + '/new/choose', '_blank');
   const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB'
@@ -931,16 +914,39 @@ async function renderFeedback() {
       toast('本地数据已导出');
     } catch (e) { toast('导出失败：' + e.message); }
   };
-  if (isStatic) {
-    $('fb-reset').onclick = async () => {
-      if (!confirm('确定清空当前浏览器中的学习记录并恢复为内置 98 题初始数据吗？此操作不可撤销，建议先导出 JSON 备份。')) return;
-      try {
-        const d = await api('/api/data/reset', { method: 'POST', body: JSON.stringify({}) });
-        toast('已重置为内置数据：' + d.exams + ' 场考试 / ' + d.questions + ' 道题');
-        await bootstrap(); renderView(); loadStorage();
-      } catch (e) { toast('重置失败：' + e.message); }
-    };
-  }
+  $('fb-reset').onclick = async () => {
+    if (!confirm('确定清空当前浏览器中的学习记录并恢复为内置 98 题初始数据吗？此操作不可撤销，建议先导出 JSON 备份。')) return;
+    try {
+      const d = await api('/api/data/reset', { method: 'POST', body: JSON.stringify({}) });
+      toast('已重置为内置数据：' + d.exams + ' 场考试 / ' + d.questions + ' 道题');
+      await bootstrap(); renderView(); loadStorage();
+    } catch (e) { toast('重置失败：' + e.message); }
+  };
+  const syncTokenTag = () => {
+    $('fb-token-tag').textContent = S.issueAuto ? '已启用自动建单' : '预填发布页模式';
+    $('fb-token-tag').className = 'tag ' + (S.issueAuto ? 'ok' : 'warn');
+    $('rm-send').textContent = S.issueAuto ? '提交上报并自动建 Issue' : '提交上报并打开发布页';
+  };
+  $('fb-token-save').onclick = async () => {
+    const token = $('fb-token').value.trim();
+    if (!token) return toast('请先填写 token');
+    try {
+      const d = await post('/api/settings', { token });
+      S.issueAuto = !!d.issue_auto;
+      $('fb-token').value = '';
+      syncTokenTag();
+      toast('token 已保存在本机浏览器，自动建单已启用');
+    } catch (e) { toast('保存失败：' + e.message); }
+  };
+  $('fb-token-clear').onclick = async () => {
+    try {
+      const d = await post('/api/settings', { token: '' });
+      S.issueAuto = !!d.issue_auto;
+      $('fb-token').value = '';
+      syncTokenTag();
+      toast('已清除本机 token，恢复预填发布页模式');
+    } catch (e) { toast('清除失败：' + e.message); }
+  };
   await loadStorage();
 }
 init();

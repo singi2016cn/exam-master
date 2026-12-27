@@ -50,5 +50,5 @@ body:
     id: environment
     attributes:
       label: 运行环境
-      description: 系统、浏览器、Python 版本、启动命令
-      placeholder: "macOS 15 / Chrome 130 / Python 3.11 / python3 server.py 8765"
+      description: 系统、浏览器版本、访问方式（GitHub Pages 或本地静态服务器）
+      placeholder: "macOS 15 / Chrome 130 / https://singi2016cn.github.io/exam-master/"

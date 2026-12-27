@@ -6,9 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const DIST = path.resolve(__dirname, '..', 'dist');
-const CODE = fs.readFileSync(path.join(DIST, 'local-api.js'), 'utf8');
-const SEED = JSON.parse(fs.readFileSync(path.join(DIST, 'data', 'seed.json'), 'utf8'));
+const BASE = path.resolve(__dirname, '..');
+const CODE = fs.readFileSync(path.join(BASE, 'engine.js'), 'utf8');
+const SEED = JSON.parse(fs.readFileSync(path.join(BASE, 'data', 'seed.json'), 'utf8'));
 
 function makeIdbMock() {
   const data = new Map();
@@ -47,7 +47,7 @@ function makeIdbMock() {
   };
 }
 
-function createApi(withIdb) {
+function createApi(withIdb, githubMock) {
   const store = {};
   const sandbox = {
     window: {},
@@ -58,11 +58,15 @@ function createApi(withIdb) {
     },
     document: { addEventListener: () => {}, querySelector: () => null },
     console,
-    fetch: (p) => {
-      if (String(p).endsWith('data/seed.json')) {
+    fetch: (p, opts) => {
+      const url = String(p);
+      if (url.endsWith('data/seed.json')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(SEED))) });
       }
-      return Promise.reject(new Error('unexpected fetch: ' + p));
+      if (url.startsWith('https://api.github.com/repos/')) {
+        return githubMock(url, opts);
+      }
+      return Promise.reject(new Error('unexpected fetch: ' + url));
     },
     URL, Date, Math, JSON, Object, Array, Set, Map, String, Number, Boolean, Error, isFinite,
     navigator: { storage: { estimate: async () => ({ usage: 12345, quota: 524288000 }) } },
@@ -81,7 +85,18 @@ const assert = (cond, msg) => { if (!cond) throw new Error('断言失败：' + m
 
 async function runSuite(withIdb) {
   const label = withIdb ? 'IndexedDB 主库' : 'localStorage 降级';
-  const { api, store } = createApi(withIdb);
+  let ghStatus = 201;
+  let ghAuth = '';
+  const githubMock = (url, opts) => {
+    ghAuth = (opts.headers || {}).Authorization || '';
+    if (ghStatus === 201) {
+      return Promise.resolve({ ok: true, status: 201,
+        json: () => Promise.resolve({ html_url: 'https://github.com/singi2016cn/exam-master/issues/42', number: 42 }) });
+    }
+    return Promise.resolve({ ok: false, status: ghStatus,
+      json: () => Promise.resolve({ message: 'Bad credentials' }) });
+  };
+  const { api, store } = createApi(withIdb, githubMock);
 
   const boot = await api('GET', '/api/bootstrap');
   assert(boot.exams.length === 2, label + '：预置 2 场考试');
@@ -160,7 +175,24 @@ async function runSuite(withIdb) {
   assert(issue.title.includes('选项显示异常') && issue.body.includes('完整上下文快照'), label + '：Issue 正文含标题与上下文快照');
   assert(issue.url.startsWith('https://github.com/singi2016cn/exam-master/issues/new?'), label + '：Issue 预填链接正确');
   const submitted = await api('POST', `/api/error-reports/${rep.id}/issue/submit`, {});
-  assert(submitted.mode === 'prefill' && submitted.reason.includes('静态版'), label + '：自动降级为预填发布页');
+  assert(submitted.mode === 'prefill' && submitted.reason.includes('未配置'), label + '：无 token 时降级为预填发布页');
+
+  // 纯前端浏览器 token 直连 GitHub API 自动建单，以及失效降级
+  const enabled = await api('POST', '/api/settings', { token: 'tok_demo_only' });
+  assert(enabled.issue_auto === true && (await api('GET', '/api/bootstrap')).issue_auto === true,
+    label + '：本机 token 启用自动建单');
+  const createdIssue = await api('POST', `/api/error-reports/${rep.id}/issue/submit`, {});
+  assert(createdIssue.mode === 'created' && createdIssue.number === 42
+    && ghAuth === 'Bearer tok_demo_only', label + '：浏览器直连 GitHub API 自动建单');
+  const reportsAfter = await api('GET', '/api/error-reports');
+  assert(reportsAfter.reports[0].issue_url.includes('/issues/42'), label + '：已保存 Issue 链接');
+  ghStatus = 401;
+  const failedIssue = await api('POST', `/api/error-reports/${rep.id}/issue/submit`, {});
+  assert(failedIssue.mode === 'prefill' && failedIssue.reason.includes('401'), label + '：token 失效自动降级');
+  const disabled = await api('POST', '/api/settings', { token: '' });
+  assert(disabled.issue_auto === false && (await api('GET', '/api/settings')).has_token === false,
+    label + '：清除 token 后停用自动建单');
+
   const exported = await api('GET', '/api/data/export');
   assert(exported.exams.length === 3 && exported.error_reports.length === 1, label + '：本地数据导出完整');
 

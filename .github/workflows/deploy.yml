@@ -19,21 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: 构建静态站点
-        run: python3 build_site.py
-      - name: 校验产物
+      - name: 校验纯前端产物
         run: |
-          test -f dist/index.html
-          test -f dist/app.js
-          test -f dist/local-api.js
-          test -f dist/data/seed.json
+          test -f index.html
+          test -f style.css
+          test -f app.js
+          test -f engine.js
+          test -f data/seed.json
+          mkdir -p _site/data
+          cp index.html style.css app.js engine.js _site/
+          cp data/seed.json _site/data/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: _site
 
   deploy:
     environment:
