@@ -22,10 +22,10 @@
       <button data-view="exam">✍️ 模拟考试</button>
       <button data-view="mastery">🎯 错题与掌握度</button>
       <button data-view="reports">🛠️ 错误上报与还原</button>
-      <button data-view="settings">⚙️ 设置</button>
+      <button data-view="feedback">📦 本地与反馈</button>
     </nav>
     <div class="sidebar-foot">
-      <div id="llm-badge" class="badge">本地规则引擎</div>
+      <div id="mode-badge" class="badge">全内置 · 离线</div>
       <div class="hint">数据保存在本地 SQLite</div>
     </div>
   </aside>
@@ -44,7 +44,7 @@
     <section id="view-exam" class="view"></section>
     <section id="view-mastery" class="view"></section>
     <section id="view-reports" class="view"></section>
-    <section id="view-settings" class="view"></section>
+    <section id="view-feedback" class="view"></section>
   </main>
 </div>
 
@@ -90,7 +90,7 @@
       <h3>⚠️ 考试过程错误上报</h3>
       <button id="rm-close" class="btn btn-ghost">✕</button>
     </div>
-    <p class="muted">写下你遇到的问题，系统会自动附带当前考试上下文，开发时可按快照还原现场。</p>
+    <p class="muted">写下你遇到的问题，系统会自动附带当前考试上下文，可按快照还原现场，并一键生成 GitHub Issue 反馈。</p>
     <div class="form-row">
       <div><label>问题类型</label>
       <select id="rm-category" class="select">

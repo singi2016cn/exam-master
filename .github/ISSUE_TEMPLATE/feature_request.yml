@@ -1,0 +1,30 @@
+name: 功能建议 / 内容校对
+description: 提出新功能、改进建议，或指出内置考纲/教材/题库中的表述问题
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类别
+      options:
+        - 新功能
+        - 体验改进
+        - 考纲/教材/题库内容校对
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 当前问题或使用场景
+      description: 你在什么场景下需要它，现在哪里不顺手
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 希望怎么解决；涉及内容校对的请写明题号（JJ-xxx / SW-xxx）、考点 ID（Kxxx）与正确表述及依据
+    validations:
+      required: true

@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import engine
-from db import connect, jdump, jload, load_llm_config, now_iso, save_llm_config, uid
+from db import connect, jdump, jload, now_iso, uid
 
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
@@ -74,9 +74,9 @@ class Handler(BaseHTTPRequestHandler):
                         "SELECT count(*) c FROM papers WHERE exam_id=?", (e["id"],)).fetchone()["c"]
                 reports = conn.execute(
                     "SELECT count(*) c FROM error_reports WHERE status='new'").fetchone()["c"]
-            cfg = load_llm_config()
             return self._send(200, {"exams": exams, "new_reports": reports,
-                                    "llm_ready": bool(cfg["base_url"] and cfg["api_key"] and cfg["model"])})
+                                    "offline": True,
+                                    "issue_url": "https://github.com/" + engine.ISSUE_REPO + "/issues"})
 
         if method == "GET" and path == "/api/exams":
             return self._route("GET", "/api/bootstrap")
@@ -136,15 +136,15 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/syllabus/search":
             try:
                 return self._send(200, engine.search_syllabus(
-                    str(body.get("query", "")), body.get("urls") or []))
+                    str(body.get("query", "")), body.get("urls") or [],
+                    str(body.get("extra_text", ""))))
             except Exception as e:  # noqa: BLE001
                 return self._send(400, {"error": str(e)})
 
         if method == "POST" and path == "/api/syllabus/generate":
             try:
                 return self._send(200, engine.generate_syllabus(
-                    str(body.get("exam_id", "")), str(body.get("source_text", "")),
-                    bool(body.get("use_ai", True))))
+                    str(body.get("exam_id", "")), str(body.get("source_text", ""))))
             except KeyError as e:
                 return self._send(404, {"error": str(e)})
             except Exception as e:  # noqa: BLE001
@@ -157,7 +157,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if action == "import":
                     return self._send(200, self._import_questions(eid, body))
-                return self._send(200, self._ai_generate_questions(eid, body))
+                return self._send(200, engine.builtin_question_pack(
+                    eid, str(body.get("topic", "")), int(body.get("count", 3)),
+                    str(body.get("qtype", "单选"))))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
             except KeyError as e:
@@ -253,12 +255,17 @@ class Handler(BaseHTTPRequestHandler):
                     }
             return self._send(200, {"reports": rows})
 
-        m = re.match(r"^/api/error-reports/([^/]+)(/replay|/status)?$", path)
+        m = re.match(r"^/api/error-reports/([^/]+)(/replay|/status|/issue)?$", path)
         if m:
             rid, sub = m.group(1), m.group(2)
             if method == "GET" and not sub:
                 try:
                     return self._send(200, engine.restore_scene(rid))
+                except KeyError as e:
+                    return self._send(404, {"error": str(e)})
+            if method == "GET" and sub == "/issue":
+                try:
+                    return self._send(200, engine.build_issue(rid))
                 except KeyError as e:
                     return self._send(404, {"error": str(e)})
             if method == "POST" and sub == "/replay":
@@ -272,20 +279,9 @@ class Handler(BaseHTTPRequestHandler):
                                  (str(body.get("status", "fixed")), now_iso(), rid))
                 return self._send(200, {"ok": True})
 
-        # ---------- 设置 ----------
-        if method == "GET" and path == "/api/settings":
-            cfg = load_llm_config()
-            return self._send(200, {
-                "llm_ready": bool(cfg["base_url"] and cfg["api_key"] and cfg["model"]),
-                "base_url": cfg["base_url"], "model": cfg["model"], "has_key": bool(cfg["api_key"]),
-            })
-        if method == "POST" and path == "/api/settings":
-            cfg = load_llm_config()
-            for k in ("base_url", "api_key", "model"):
-                if k in body:
-                    cfg[k] = str(body[k] or "").strip()
-            save_llm_config(cfg)
-            return self._send(200, {"llm_ready": bool(cfg["base_url"] and cfg["api_key"] and cfg["model"])})
+        # ---------- 本地数据导出 ----------
+        if method == "GET" and path == "/api/data/export":
+            return self._send(200, engine.export_data())
 
         return self._send(404, {"error": "接口不存在: " + method + " " + path})
 
@@ -371,32 +367,6 @@ class Handler(BaseHTTPRequestHandler):
         if cur and cur.get("stem") and cur.get("answer"):
             items.append(cur)
         return items
-
-    def _ai_generate_questions(self, eid: str, body: dict) -> dict:
-        cfg = load_llm_config()
-        if not (cfg["base_url"] and cfg["api_key"] and cfg["model"]):
-            raise ValueError("未配置 LLM 接口；请在「设置」中填写 OpenAI 兼容地址、密钥与模型名，或使用题目导入")
-        with connect() as conn:
-            exam = conn.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
-            if not exam:
-                raise KeyError("考试不存在")
-            kp = conn.execute("SELECT * FROM knowledge_points WHERE id=?", (body.get("kp_id"),)).fetchone()
-            kp_name = kp["name"] if kp else str(body.get("topic") or exam["subject"])
-            syl = conn.execute("SELECT content FROM syllabi WHERE exam_id=? ORDER BY created_at DESC LIMIT 1",
-                               (eid,)).fetchone()
-        count = max(1, min(10, int(body.get("count", 3))))
-        qtype = str(body.get("qtype", "单选"))
-        prompt = (
-            '你是命题专家。围绕考点「%s」出 %d 道%s题，严格输出 JSON 数组，每项：'
-            '{"stem":"题干","options":[{"key":"A","text":"..."},...],"answer":"A",'
-            '"explanation":"逐项解析","difficulty":2,"kp_name":"%s"}。只输出 JSON。\n考纲参考：\n%s'
-            % (kp_name, count, qtype, kp_name, (syl["content"] if syl else "")[:5000])
-        )
-        raw = engine._call_llm([{"role": "user", "content": prompt}])
-        items = engine._extract_json(raw)
-        if isinstance(items, dict):
-            items = items.get("questions") or [items]
-        return self._import_questions(eid, {"questions": items})
 
     def do_GET(self):
         try:

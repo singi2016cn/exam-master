@@ -1,7 +1,7 @@
 /* 考试精通 · 前端（原生 JS，无构建步骤） */
 const S = {
   view: 'overview', exams: [], examId: '', exam: null, mastery: null,
-  reports: [], llmReady: false,
+  reports: [], issueUrl: 'https://github.com/singi2016cn/exam-master/issues',
   attempt: null, qIndex: 0, timerId: null, endAt: 0,
   sessionStart: Date.now(), actionLog: [], consoleErrors: [], networkErrors: [],
   searchedText: '', searchedSources: [], pendingContext: null, pendingReportId: '',
@@ -37,7 +37,6 @@ console.error = function (...args) {
   _origConsoleError.apply(console, args);
 };
 async function api(path, opts = {}) {
-  if (window.LOCAL_API) return window.LOCAL_API(path, opts);
   const cfg = Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts);
   try {
     const r = await fetch(path, cfg);
@@ -101,8 +100,9 @@ async function init() {
 }
 async function bootstrap() {
   const d = await api('/api/bootstrap');
-  S.exams = d.exams; S.llmReady = d.llm_ready;
-  $('llm-badge').textContent = d.llm_ready ? 'AI 模型已接入' : '本地规则引擎';
+  S.exams = d.exams;
+  if (d.issue_url) S.issueUrl = d.issue_url;
+  $('mode-badge').textContent = '全内置 · 离线';
   $('exam-select').innerHTML = S.exams.map((e) =>
     `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('');
   if (!S.examId && S.exams.length) S.examId = S.exams[0].id;
@@ -132,14 +132,14 @@ function renderView() {
     syllabus: ['大纲与组卷', '自动搜索/生成考试大纲，按掌握度与错题智能组卷'],
     exam: ['模拟考试', '计时作答、实时判分，逐题给出错因与知识点解析'],
     mastery: ['错题与掌握度', '记录每道错题对应知识点，生成专项卷直到完全掌握'],
-    reports: ['错误上报与场景还原', '一键上报附带上下文快照，可按冻结现场复现与修复'],
-    settings: ['设置', '可选接入 OpenAI 兼容模型，用于 AI 生成大纲与试题'],
+    reports: ['错误上报与场景还原', '一键上报附带上下文快照，可还原现场并生成 GitHub Issue'],
+    feedback: ['本地与反馈', '所有功能内置离线运行，通过 Issue 与反馈持续完善'],
   };
   $('view-title').textContent = titles[S.view][0];
   $('view-sub').textContent = titles[S.view][1];
   const map = {
     overview: renderOverview, syllabus: renderSyllabus, exam: renderExamView,
-    mastery: renderMastery, reports: renderReports, settings: renderSettings,
+    mastery: renderMastery, reports: renderReports, feedback: renderFeedback,
   };
   map[S.view]();
 }
@@ -174,7 +174,7 @@ function renderOverview() {
         <label>考试说明</label><input id="ce-desc" type="text" placeholder="选填：考试年份、题型说明等">
         <div class="btn-row" style="margin-top:14px">
           <button class="btn btn-primary" id="ce-submit">创建并进入大纲</button>
-          <span class="muted small">创建后会自动搜索/生成大纲，并可导入或 AI 生成题目</span>
+          <span class="muted small">创建后自动检索内置大纲与教材，并可导入或按考点抽题</span>
         </div>
       </div>
       <table><thead><tr><th>考试</th><th>时长 / 合格</th><th>考点</th><th>题目</th><th>试卷</th><th>掌握进度</th><th>操作</th></tr></thead><tbody>
@@ -237,20 +237,20 @@ function renderSyllabus() {
   $('view-syllabus').innerHTML = `
     <div class="grid grid-2">
       <div class="card">
-        <div class="card-head"><h2>① 自动搜索考试大纲</h2><span class="tag">官方来源 / 资料库 / 自定义链接</span></div>
+        <div class="card-head"><h2>① 自动搜索考试大纲</h2><span class="tag">内置考纲与教材 · 离线检索</span></div>
         <label>搜索关键词（考试名称或科目）</label>
         <input id="sy-query" type="text" value="${esc(e.subject || e.name)}">
-        <label>补充资料链接（每行一个，PDF 或网页，选填）</label>
-        <textarea id="sy-urls" rows="2" placeholder="https://kjs.mof.gov.cn/.../大纲.pdf"></textarea>
+        <label>补充本地资料（选填，粘贴考纲或教材片段）</label>
+        <textarea id="sy-extra" rows="2" placeholder="把本地考纲/教材内容粘贴到这里，将与内置资料一起解析"></textarea>
         <div class="btn-row" style="margin-top:12px">
-          <button class="btn btn-primary" id="sy-search">自动搜索大纲</button>
+          <button class="btn btn-primary" id="sy-search">检索内置资料</button>
           <button class="btn" id="sy-generate">生成结构化大纲与考点</button>
         </div>
         <div id="sy-search-result" style="margin-top:14px"></div>
       </div>
       <div class="card">
         <div class="card-head"><h2>② 当前考试大纲</h2>
-          <span class="tag ${syl && syl.generated_by === 'ai' ? 'brand' : ''}">${syl ? (syl.generated_by === 'ai' ? 'AI 生成' : '本地生成/导入') : '未生成'}</span></div>
+          <span class="tag ${syl ? 'brand' : ''}">${syl ? '内置生成/导入' : '未生成'}</span></div>
         <div id="sy-content" style="max-height:320px;overflow:auto;font-size:13px">${syl ? md(syl.content.slice(0, 6000)) : '<p class="muted">点击左侧「生成结构化大纲与考点」</p>'}</div>
         <p class="small muted" style="margin-top:10px">已沉淀 ${S.mastery ? S.mastery.total_points : 0} 个知识点，与每道题双向绑定。</p>
       </div>
@@ -273,12 +273,14 @@ function renderSyllabus() {
         <div class="btn-row" style="margin-top:14px"><button class="btn btn-primary" id="gp-submit">生成试卷</button></div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>题库导入 / AI 出题</h2><span class="tag">支持 JSON 或文本</span></div>
+        <div class="card-head"><h2>题库导入 / 内置按考点抽题</h2><span class="tag">全离线</span></div>
         <label>粘贴题目（JSON 数组，或每行「题干 / A. / B. / 答案：A / 解析：…」）</label>
         <textarea id="qi-text" rows="3" placeholder='[{"stem":"...","options":[{"key":"A","text":"..."}],"answer":"A","explanation":"...","kp_name":"..."}]'></textarea>
+        <label>抽题关键词（考点或科目；留空=优先薄弱考点）</label>
+        <input id="qi-topic" type="text" placeholder="例如：增值税、固定资产、劳动合同">
         <div class="btn-row" style="margin-top:10px">
           <button class="btn" id="qi-import">导入题目</button>
-          <button class="btn" id="qi-ai">AI 生成 3 题</button>
+          <button class="btn btn-primary" id="qi-builtin">内置抽题精练（3 题）</button>
         </div>
       </div>
     </div>
@@ -297,18 +299,18 @@ function renderSyllabus() {
   $('sy-generate').onclick = doGenerateSyllabus;
   $('gp-submit').onclick = doGeneratePaper;
   $('qi-import').onclick = doImportQuestions;
-  $('qi-ai').onclick = doAiQuestions;
+  $('qi-builtin').onclick = doBuiltinQuestions;
   $('view-syllabus').querySelectorAll('button[data-start-paper]').forEach((b) => {
     b.onclick = () => startExam(b.dataset.startPaper, 'exam');
   });
 }
 async function doSearchSyllabus() {
   const box = $('sy-search-result');
-  box.innerHTML = '<p class="muted">正在搜索…</p>';
+  box.innerHTML = '<p class="muted">正在检索内置资料…</p>';
   try {
     const d = await post('/api/syllabus/search', {
       query: $('sy-query').value.trim() || curExam().name,
-      urls: $('sy-urls').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      extra_text: $('sy-extra').value.trim(),
     });
     S.searchedText = d.text; S.searchedSources = d.sources;
     box.innerHTML = `<div class="small muted">找到 ${d.ok_count} 个可用来源</div>` +
@@ -322,9 +324,9 @@ async function doSearchSyllabus() {
 async function doGenerateSyllabus() {
   try {
     const d = await post('/api/syllabus/generate', {
-      exam_id: S.examId, source_text: S.searchedText || '', use_ai: true,
+      exam_id: S.examId, source_text: S.searchedText || '',
     });
-    toast('已生成大纲，新增 ' + d.new_points + ' 个考点（' + (d.generated_by === 'ai' ? 'AI' : '本地引擎') + '）');
+    toast('已生成大纲，新增 ' + d.new_points + ' 个考点（内置离线引擎）');
     await loadExam(S.examId); renderView();
   } catch (e) { toast('生成失败：' + e.message); }
 }
@@ -346,11 +348,13 @@ async function doImportQuestions() {
     await bootstrap(); renderView();
   } catch (e) { toast('导入失败：' + e.message); }
 }
-async function doAiQuestions() {
+async function doBuiltinQuestions() {
   try {
-    const d = await post('/api/exams/' + S.examId + '/questions/generate', { count: 3, qtype: '单选' });
-    toast('AI 生成并导入 ' + d.imported + ' 道题');
-    await bootstrap(); renderView();
+    const d = await post('/api/exams/' + S.examId + '/questions/generate', {
+      topic: $('qi-topic').value.trim(), count: 3, qtype: '单选',
+    });
+    toast('已生成内置精练卷：' + d.title + '（' + d.question_count + ' 题）');
+    await loadExam(S.examId); renderView();
   } catch (e) { toast(e.message); }
 }
 
@@ -610,16 +614,22 @@ async function renderReports() {
           <td>${esc(r.description)}</td>
           <td class="small muted">${esc(r.summary.paper_title)} · ${esc(r.summary.question_code || '-')} · 剩余 ${fmtTime(r.summary.remaining_seconds)} · 异常 ${r.summary.console_errors + r.summary.network_errors}</td>
           <td><span class="tag ${r.status === 'fixed' ? 'ok' : 'warn'}">${r.status === 'fixed' ? '已修复' : '待处理'}</span></td>
-          <td><button class="btn btn-sm btn-primary" data-replay="${r.id}">还原场景</button></td>
+          <td><div class="btn-row">
+            <button class="btn btn-sm btn-primary" data-replay="${r.id}">还原场景</button>
+            <button class="btn btn-sm" data-issue="${r.id}">生成 Issue</button>
+          </div></td>
         </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无上报。模拟考试时点击右上角「⚠️ 上报错误」即可生成一条可还原的记录。</td></tr>'}
         </tbody></table>
       </div>
       <div class="card">
-        <h2>上下文如何还原考试场景</h2>
-        <p class="muted">用户点击上报时，前端自动冻结：考试与试卷快照、当前题目与选项、已作答案、标记、倒计时剩余秒数、最近 40 条操作轨迹、浏览器控制台报错、网络请求失败、视口与 UA、DOM 选中态与状态哈希。服务端保存后，「还原场景」按快照复原冻结瞬间的答题界面；「启动复现会话」还能带着相同答案与计时继续操作，直接复现问题。</p>
+        <h2>上下文如何还原考试场景并反馈问题</h2>
+        <p class="muted">用户点击上报时，前端自动冻结：考试与试卷快照、当前题目与选项、已作答案、标记、倒计时剩余秒数、最近 40 条操作轨迹、浏览器控制台报错、网络请求失败、视口与 UA、DOM 选中态与状态哈希。服务端保存后，「还原场景」按快照复原冻结瞬间的答题界面；「启动复现会话」还能带着相同答案与计时继续操作，直接复现问题。确认后点「生成 Issue」，即可把描述与完整上下文打包成 GitHub Issue 正文，提交到项目仓库推进修复。</p>
       </div>`;
     $('view-reports').querySelectorAll('button[data-replay]').forEach((b) => {
       b.onclick = () => openReplay(b.dataset.replay);
+    });
+    $('view-reports').querySelectorAll('button[data-issue]').forEach((b) => {
+      b.onclick = () => copyIssue(b.dataset.issue);
     });
   } catch (e) { toast('加载上报失败：' + e.message); }
 }
@@ -696,6 +706,21 @@ async function sendReport() {
     toast('已上报 ' + d.id + '，上下文快照已保存，可在「错误上报与还原」查看');
   } catch (e) { toast('上报失败：' + e.message); }
 }
+async function copyIssue(rid) {
+  try {
+    const d = await api('/api/error-reports/' + encodeURIComponent(rid) + '/issue');
+    try { await navigator.clipboard.writeText(d.body); }
+    catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = d.body; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    toast('已复制 Issue 正文（含冻结上下文快照）');
+    if (confirm('Issue 正文已复制，包含问题类型、描述与完整上下文快照。\n是否打开 GitHub 新建 Issue 页面粘贴提交？')) {
+      window.open(d.url, '_blank');
+    }
+  } catch (e) { toast('生成 Issue 失败：' + e.message); }
+}
 async function openReplay(rid) {
   try {
     const d = await api('/api/error-reports/' + encodeURIComponent(rid));
@@ -712,6 +737,7 @@ async function openReplay(rid) {
           <p class="small muted" style="margin-top:10px">试卷：${esc(sc.paper_title)} · 第 ${sc.current_index}/${sc.question_count} 题 · 状态哈希 <code>${esc(sc.environment.state_hash)}</code></p>
           <div class="btn-row" style="margin-top:12px">
             <button class="btn btn-primary" id="rp-start">▶ 启动复现会话</button>
+            <button class="btn" id="rp-issue">📤 生成 GitHub Issue</button>
             <button class="btn" id="rp-fix">标记已修复</button>
             <button class="btn" id="rp-export">导出 JSON</button>
           </div>
@@ -748,6 +774,7 @@ async function openReplay(rid) {
       toast('已从快照恢复答题会话，保留 ' + a.restored_answers + ' 题作答');
       await resumeAttempt(a.attempt_id);
     };
+    $('rp-issue').onclick = () => copyIssue(rid);
     $('rp-fix').onclick = async () => {
       await post('/api/error-reports/' + rid + '/status', { status: 'fixed' });
       toast('已标记修复'); $('replay-modal').classList.add('hidden'); renderReports();
@@ -763,32 +790,43 @@ async function openReplay(rid) {
 }
 
 // --------------------------------------------------------------------------- #
-// 6. 设置
+// 6. 本地与反馈
 // --------------------------------------------------------------------------- #
-async function renderSettings() {
-  const d = await api('/api/settings');
-  $('view-settings').innerHTML = `
+async function renderFeedback() {
+  $('view-feedback').innerHTML = `
     <div class="card">
-      <h2>AI 模型（可选）</h2>
-      <p class="muted">默认使用内置本地规则引擎，无需任何密钥即可搜索大纲、生成结构化考点与组卷。填入 OpenAI 兼容接口后，可用 AI 生成大纲与试题；密钥仅保存在服务端，不会返回前端。</p>
-      <label>Base URL</label><input id="st-url" type="text" value="${esc(d.base_url)}" placeholder="https://api.openai.com/v1">
-      <label>API Key</label><input id="st-key" type="text" value="" placeholder="${d.has_key ? '已配置（留空保持不变）' : 'sk-...'}">
-      <label>Model</label><input id="st-model" type="text" value="${esc(d.model)}" placeholder="gpt-4o-mini">
-      <div class="btn-row" style="margin-top:14px"><button class="btn btn-primary" id="st-save">保存设置</button>
-      <span class="tag ${d.llm_ready ? 'ok' : ''}">${d.llm_ready ? 'AI 已就绪' : '本地规则引擎'}</span></div>
+      <h2>纯本地 · 全内置</h2>
+      <p class="muted">不联网、不依赖任何外部服务或密钥。项目 <code>seed/</code> 已内置 2026 初级会计考纲文字版、考试规则与题型分值、两本自编教材（约 9 万字）、31 个知识点与 98 道原创客观题；大纲检索、结构化考点生成、按掌握度组卷、错题专项循环、场景还原与 Issue 生成全部在本地完成。</p>
+      <div class="btn-row">
+        <span class="tag ok">离线可用</span><span class="tag brand">Python 标准库 + SQLite</span>
+        <span class="tag">零第三方依赖</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>靠 Issue 与反馈迭代</h2>
+      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场；到「错误上报与还原」可还原当时界面、启动复现会话，或点「生成 Issue」把描述与上下文快照自动打包成 GitHub Issue 正文。</p>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="fb-issues">查看 Issue 列表</button>
+        <button class="btn" id="fb-new-issue">提一个新 Issue</button>
+        <button class="btn" id="fb-export">导出本地数据（JSON）</button>
+      </div>
     </div>
     <div class="card">
       <h2>数据说明</h2>
-      <p class="muted">所有考试、大纲、知识点掌握度、错题、答题记录与错误上报快照均保存在项目 <code>data/app.db</code>（SQLite）。已预置初级会计 2026 考纲、31 个知识点与 98 道原创客观题。错误上报快照会自动剔除任何鉴权信息，仅包含考试现场数据。</p>
+      <p class="muted">所有考试、大纲、知识点掌握度、错题、答题记录与错误上报快照均保存在项目 <code>data/app.db</code>（SQLite），不会上传。导出的 JSON 可用于备份，或随 Issue 分享排障线索；快照不含任何鉴权信息。</p>
     </div>`;
-  $('st-save').onclick = async () => {
-    const payload = { base_url: $('st-url').value.trim(), model: $('st-model').value.trim() };
-    if ($('st-key').value.trim()) payload.api_key = $('st-key').value.trim();
-    const r = await post('/api/settings', payload);
-    S.llmReady = r.llm_ready;
-    $('llm-badge').textContent = r.llm_ready ? 'AI 模型已接入' : '本地规则引擎';
-    toast('设置已保存');
-    renderSettings();
+  $('fb-issues').onclick = () => window.open(S.issueUrl, '_blank');
+  $('fb-new-issue').onclick = () => window.open(S.issueUrl + '/new', '_blank');
+  $('fb-export').onclick = async () => {
+    try {
+      const d = await api('/api/data/export');
+      const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'exam-master-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click(); URL.revokeObjectURL(a.href);
+      toast('本地数据已导出');
+    } catch (e) { toast('导出失败：' + e.message); }
   };
 }
 init();

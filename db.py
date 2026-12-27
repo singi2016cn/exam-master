@@ -11,7 +11,6 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "app.db"
-CONFIG_PATH = DATA_DIR / "config.json"
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -187,21 +186,6 @@ def set_setting(key: str, value: str) -> None:
         )
 
 
-def load_llm_config() -> dict:
-    """服务端读取 LLM 配置；密钥仅留在服务端。"""
-    file_cfg = {}
-    if CONFIG_PATH.exists():
-        try:
-            file_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            file_cfg = {}
-    return {
-        "base_url": (file_cfg.get("base_url") or get_setting("llm_base_url", "")).rstrip("/"),
-        "api_key": file_cfg.get("api_key") or get_setting("llm_api_key", ""),
-        "model": file_cfg.get("model") or get_setting("llm_model", ""),
-    }
-
-
-def save_llm_config(cfg: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+def app_version() -> str:
+    """纯本地内置版，无外部服务配置。"""
+    return "local-bundled"

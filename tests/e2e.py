@@ -19,16 +19,18 @@ def call(method, path, body=None):
 
 def main():
     boot = call("GET", "/api/bootstrap")
-    assert len(boot["exams"]) >= 2, boot
-    print("[1] bootstrap:", [(e["name"], e["question_count"], e["kp_count"]) for e in boot["exams"]])
+    assert len(boot["exams"]) >= 2 and boot["offline"] is True, boot
+    assert "llm_ready" not in boot, boot
+    print("[1] bootstrap (offline):", [(e["name"], e["question_count"], e["kp_count"]) for e in boot["exams"]])
 
     # 创建考试 → 搜索大纲 → 生成大纲 → 导入题目
     ex = call("POST", "/api/exams", {"name": "测试·项目管理", "subject": "项目管理", "duration_min": 45})
     eid = ex["id"]
-    s = call("POST", "/api/syllabus/search", {"query": "初级会计"})
-    assert s["ok_count"] >= 1, s
-    print("[2] search:", s["ok_count"], "可用来源,", len(s["text"]), "字")
-    sy = call("POST", "/api/syllabus/generate", {"exam_id": eid, "source_text": s["text"][:4000], "use_ai": False})
+    s = call("POST", "/api/syllabus/search", {"query": "初级会计", "extra_text": "第三章 内置自定义考点\n- [掌握] 测试自定义考点"})
+    assert s["ok_count"] >= 4 and s["offline"] is True, s
+    print("[2] builtin search:", s["ok_count"], "内置来源,", len(s["text"]), "字")
+    sy = call("POST", "/api/syllabus/generate", {"exam_id": eid, "source_text": s["text"][:4000]})
+    assert sy["generated_by"] == "local" and sy["new_points"] > 0, sy
     print("[3] generate syllabus:", sy["generated_by"], "新增考点", sy["new_points"])
     imp = call("POST", f"/api/exams/{eid}/questions/import", {"text": json.dumps([
         {"stem": "项目管理的核心约束是？", "options": [{"key": "A", "text": "范围"}, {"key": "B", "text": "时间"},
@@ -92,10 +94,18 @@ def main():
     assert fp["focus_kps"] and set(fp["focus_kps"]).issubset(set(m["knowledge_points"][0]["id"] for m in [m]) | set(k["id"] for k in m["knowledge_points"]))
     print("[10] wrong-focus paper:", fp["question_count"], "题, 聚焦", len(fp["focus_kps"]), "个考点")
 
-    # 复核设置接口
-    st = call("GET", "/api/settings")
-    assert "api_key" not in st
-    print("[11] settings:", st)
+    # Issue 打包与本地数据导出
+    issue = call("GET", f"/api/error-reports/{rid}/issue")
+    assert "点击选项后页面错位" in issue["body"] and "完整上下文快照" in issue["body"], issue
+    assert "deadbeef" in issue["body"] and "issues/new" in issue["url"], issue
+    print("[11] issue draft:", issue["title"], "正文", len(issue["body"]), "字")
+    pack = call("POST", f"/api/exams/{eid}/questions/generate",
+                {"topic": "增值税", "count": 3, "qtype": "单选"})
+    assert pack["mode"] == "builtin" and pack["question_count"] >= 1, pack
+    print("[12] builtin question pack:", pack["title"])
+    exp = call("GET", "/api/data/export")
+    assert len(exp["questions"]) >= 98 and len(exp["knowledge_points"]) >= 31, len(exp["questions"])
+    print("[13] export:", {k: len(v) for k, v in exp.items() if isinstance(v, list)})
     print("ALL OK")
 
 

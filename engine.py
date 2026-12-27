@@ -1,152 +1,77 @@
-"""核心引擎：大纲搜索/生成、智能组卷、判分与掌握度演进、错题专项、场景还原。"""
+"""核心引擎：内置大纲搜索/生成、内置组卷、判分与掌握度演进、错题专项、场景还原与 issue 导出。
+
+纯本地运行：不发起任何外部网络请求，不依赖第三方服务或密钥。
+"""
 from __future__ import annotations
 
-import html
 import json
 import random
 import re
-import subprocess
-import urllib.error
-import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from db import connect, get_setting, jdump, jload, load_llm_config, now_iso, save_llm_config, uid
+from db import connect, jdump, jload, now_iso, uid
 
-WORKSPACE = Path("/Users/singi/WorkBuddy/spaces/2026_12_27_11-36-09")
-LOCAL_SYLLABUS = WORKSPACE / "study" / "初级会计" / "sources" / "考纲与考试规则" / "2026年度考试大纲_文字版.txt"
-LOCAL_RULES = WORKSPACE / "study" / "初级会计" / "sources" / "考纲与考试规则" / "2026年初级会计考试规则与题型分值.md"
+BASE = Path(__file__).resolve().parent
+SEED = BASE / "seed"
+LOCAL_SYLLABUS = SEED / "2026年度考试大纲_文字版.txt"
+LOCAL_RULES = SEED / "2026年初级会计考试规则与题型分值.md"
 LOCAL_BOOKS = [
-    WORKSPACE / "study" / "初级会计" / "sources" / "自编教材" / "《初级会计实务》自编教材（2026版）.md",
-    WORKSPACE / "study" / "初级会计" / "sources" / "自编教材" / "《经济法基础》自编教材（2026版）.md",
+    SEED / "《初级会计实务》自编教材（2026版）.md",
+    SEED / "《经济法基础》自编教材（2026版）.md",
 ]
-
-SOURCE_REGISTRY = [
-    {
-        "title": "2026年度初级会计专业技术资格考试大纲（财政部会计财务评价中心）",
-        "url": "https://kjs.mof.gov.cn/gongzuodongtai/202512/P020251225378678530611.pdf",
-        "keywords": ["初级会计", "会计实务", "经济法", "会计"],
-    },
-]
+ISSUE_REPO = "singi2016cn/exam-master"
 
 QTYPES = ("单选", "多选", "判断")
 MASTERED_LEVEL = 5  # 掌握度 5 且连续答对 2 次且无未解决错题 = 完全掌握
 
 
 # --------------------------------------------------------------------------- #
-# 大纲自动搜索 / 生成
+# 大纲自动搜索 / 生成（仅检索项目内置资料与用户粘贴的本地文本）
 # --------------------------------------------------------------------------- #
 
-def _strip_html(s: str) -> str:
-    s = re.sub(r"(?is)<(script|style).*?</\1>", " ", s)
-    s = html.unescape(re.sub(r"(?s)<[^>]+>", " ", s))
-    return re.sub(r"[ \t\r\f\v]+", " ", re.sub(r"\n{3,}", "\n\n", s)).strip()
+BUILTIN_SOURCES = [
+    ("2026 年度初级会计考试大纲（文字版）", "local://2026-cj-syllabus.txt", LOCAL_SYLLABUS,
+     ["会计", "初级", "增值税", "经济法", "实务", "税法", "大纲"]),
+    ("2026 考试规则与题型分值", "local://2026-rules.md", LOCAL_RULES,
+     ["会计", "初级", "题型", "分值", "规则", "考试"]),
+    ("《初级会计实务》自编教材（2026版）", "local://book-cjkjsw.md", LOCAL_BOOKS[0],
+     ["会计", "初级", "实务", "资产", "负债", "收入", "报表", "成本"]),
+    ("《经济法基础》自编教材（2026版）", "local://book-jjfjc.md", LOCAL_BOOKS[1],
+     ["会计", "初级", "经济法", "增值税", "消费税", "所得税", "劳动合同", "支付结算"]),
+]
 
 
-def _fetch_url(url: str, timeout: int = 8) -> tuple[str, str]:
-    if not re.match(r"^https?://", url or ""):
-        return "", "仅支持 http(s) 链接"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ExamMaster/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(2_000_000)
-            ctype = resp.headers.get("Content-Type", "")
-    except urllib.error.HTTPError as e:
-        return "", f"HTTP {e.code}"
-    except Exception as e:  # noqa: BLE001
-        return "", f"网络请求失败：{type(e).__name__}"
-    if url.lower().endswith(".pdf") or "pdf" in ctype.lower():
-        pdftotext = "/opt/homebrew/bin/pdftotext"
-        if not Path(pdftotext).exists():
-            return "", "PDF 需要 pdftotext 支持，当前环境不可用"
-        tmp = Path("/tmp") / ("syl_" + uid() + ".pdf")
-        tmp.write_bytes(raw)
-        try:
-            out = subprocess.run([pdftotext, "-layout", str(tmp), "-"], capture_output=True,
-                                 text=True, timeout=20, check=False)
-            return out.stdout.strip(), "" if out.returncode == 0 else "PDF 解析失败"
-        finally:
-            tmp.unlink(missing_ok=True)
-    charset = "utf-8"
-    m = re.search(r"charset=([\w-]+)", ctype, re.I)
-    if m:
-        charset = m.group(1)
-    try:
-        return _strip_html(raw.decode(charset, errors="replace")), ""
-    except LookupError:
-        return _strip_html(raw.decode("utf-8", errors="replace")), ""
-
-
-def search_syllabus(query: str, urls: list[str] | None = None) -> dict:
-    """按关键词与链接自动搜集考纲资料，返回可用正文与来源清单。"""
+def search_syllabus(query: str, urls: list[str] | None = None, extra_text: str = "") -> dict:
+    """按关键词检索内置资料库，并可合并用户粘贴的本地文本；全程离线。"""
     query = (query or "").strip()
-    urls = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
     sources, texts = [], []
-
-    for url in urls:
-        text, err = _fetch_url(url)
-        sources.append({"title": url, "url": url, "kind": "用户链接", "chars": len(text),
-                        "status": "ok" if text else "failed", "error": err,
-                        "excerpt": text[:600]})
-        if text:
-            texts.append(text)
-
-    is_accounting = any(k in query for k in ("会计", "初级", "增值税", "经济法", "会计实务"))
-    if is_accounting and LOCAL_SYLLABUS.exists():
-        text = LOCAL_SYLLABUS.read_text(encoding="utf-8", errors="replace")
-        sources.append({"title": "本地资料库 · 2026 年度初级会计考试大纲（文字版）",
-                        "url": "local://2026-cj-syllabus.txt", "kind": "资料库",
+    keywords = query or "初级 会计"
+    for title, uri, path, tags in BUILTIN_SOURCES:
+        matched = any(k in keywords for k in tags) or any(k in query for k in tags)
+        if not matched or not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        sources.append({"title": title, "url": uri, "kind": "内置资料",
                         "chars": len(text), "status": "ok", "error": "", "excerpt": text[:600]})
         texts.append(text)
-        if LOCAL_RULES.exists():
-            r = LOCAL_RULES.read_text(encoding="utf-8", errors="replace")
-            sources.append({"title": "本地资料库 · 2026 考试规则与题型分值",
-                            "url": "local://2026-rules.md", "kind": "资料库",
-                            "chars": len(r), "status": "ok", "error": "", "excerpt": r[:600]})
-            texts.append(r[:6000])
-
-    if is_accounting:
-        reg = SOURCE_REGISTRY[0]
-        if reg["url"] not in urls:
-            text, err = _fetch_url(reg["url"], timeout=6)
-            sources.append({"title": reg["title"], "url": reg["url"], "kind": "官方来源",
-                            "chars": len(text), "status": "ok" if text else "failed", "error": err,
-                            "excerpt": text[:600]})
-            if text:
+    if not sources:
+        # 未匹配内置资料关键词时，仍提供内置资料概览供兜底，保证离线可用
+        for title, uri, path, _ in BUILTIN_SOURCES:
+            if path.exists():
+                text = path.read_text(encoding="utf-8", errors="replace")
+                sources.append({"title": title, "url": uri, "kind": "内置资料",
+                                "chars": len(text), "status": "ok", "error": "", "excerpt": text[:600]})
                 texts.append(text)
-
+    extra = (extra_text or "").strip()
+    if extra:
+        sources.insert(0, {"title": "用户粘贴的本地资料", "url": "local://pasted",
+                           "kind": "本地粘贴", "chars": len(extra), "status": "ok",
+                           "error": "", "excerpt": extra[:600]})
+        texts.insert(0, extra)
     return {"query": query, "sources": sources, "text": "\n\n".join(texts)[:40000],
-            "ok_count": sum(1 for s in sources if s["status"] == "ok")}
-
-
-def _call_llm(messages: list[dict], max_tokens: int = 2400) -> str:
-    cfg = load_llm_config()
-    if not (cfg["base_url"] and cfg["api_key"] and cfg["model"]):
-        raise RuntimeError("未配置 LLM 接口")
-    payload = json.dumps({
-        "model": cfg["model"], "messages": messages, "temperature": 0.3,
-        "max_tokens": max_tokens,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        cfg["base_url"] + "/chat/completions", data=payload,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["api_key"]},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return data["choices"][0]["message"]["content"]
-
-
-def _extract_json(text: str):
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-    body = m.group(1) if m else text
-    start = body.find("{")
-    if start < 0:
-        start = body.find("[")
-    if start < 0:
-        raise ValueError("模型返回中未找到 JSON")
-    decoder = json.JSONDecoder()
-    return decoder.raw_decode(body[start:])[0]
+            "ok_count": sum(1 for s in sources if s["status"] == "ok"),
+            "offline": True}
 
 
 def _local_syllabus_from_text(text: str, exam_name: str) -> dict:
@@ -183,37 +108,18 @@ def _local_syllabus_from_text(text: str, exam_name: str) -> dict:
             "generated_by": "local"}
 
 
-def generate_syllabus(exam_id: str, source_text: str = "", use_ai: bool = True) -> dict:
+def generate_syllabus(exam_id: str, source_text: str = "", use_ai: bool = False) -> dict:
+    """从内置资料或粘贴文本生成结构化大纲与考点。"""
     with connect() as conn:
         exam = conn.execute("SELECT * FROM exams WHERE id=?", (exam_id,)).fetchone()
         if not exam:
             raise KeyError("考试不存在")
     exam_name = exam["name"]
-    by = "local"
-    data = None
-    if use_ai and source_text and load_llm_config()["api_key"]:
-        try:
-            prompt = (
-                "你是考试命题专家。根据以下资料，输出严格 JSON："
-                '{"title":"大纲标题","modules":[{"name":"章节名","level":"掌握|熟悉|了解",'
-                '"points":[{"name":"具体考点","level":"掌握|熟悉|了解","weight":1-5}]}]}。'
-                "只输出 JSON，覆盖资料中的核心考点，不超过 12 个模块、40 个考点。\n\n资料：\n"
-                + source_text[:18000]
-            )
-            raw = _call_llm([{"role": "user", "content": prompt}])
-            parsed = _extract_json(raw)
-            if isinstance(parsed, dict) and isinstance(parsed.get("modules"), list) and parsed["modules"]:
-                data = {"title": parsed.get("title") or exam_name + " · AI 生成考试大纲",
-                        "modules": parsed["modules"], "generated_by": "ai"}
-                by = "ai"
-        except Exception:  # noqa: BLE001 — 失败时透明降级为本地规则引擎
-            data = None
-    if data is None:
-        data = _local_syllabus_from_text(source_text or "", exam_name)
+    data = _local_syllabus_from_text(source_text or "", exam_name)
 
     ts = now_iso()
     sid = uid("syl-")
-    md = ["# " + data["title"], "", "> 生成方式：" + ("AI 模型生成" if by == "ai" else "本地规则引擎（离线）"), ""]
+    md = ["# " + data["title"], "", "> 生成方式：内置离线规则引擎", ""]
     for m in data["modules"]:
         md.append("## " + m["name"] + "【" + m.get("level", "掌握") + "】")
         for p in m.get("points", []):
@@ -224,10 +130,9 @@ def generate_syllabus(exam_id: str, source_text: str = "", use_ai: bool = True) 
         conn.execute(
             "INSERT INTO syllabi(id,exam_id,title,source,content,modules_json,generated_by,created_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
-            (sid, exam_id, data["title"], "自动搜索/资料导入", "\n".join(md),
-             jdump(data["modules"]), by, ts),
+            (sid, exam_id, data["title"], "内置资料检索", "\n".join(md),
+             jdump(data["modules"]), "local", ts),
         )
-        # 同步考点表：已存在同名考点则不重置掌握度
         existing = {r["name"]: r["id"] for r in conn.execute(
             "SELECT id,name FROM knowledge_points WHERE exam_id=?", (exam_id,))}
         created = 0
@@ -251,11 +156,11 @@ def generate_syllabus(exam_id: str, source_text: str = "", use_ai: bool = True) 
                 created += 1
         conn.execute("UPDATE exams SET updated_at=? WHERE id=?", (ts, exam_id))
     return {"id": sid, "title": data["title"], "content": "\n".join(md),
-            "modules": data["modules"], "generated_by": by, "new_points": created}
+            "modules": data["modules"], "generated_by": "local", "new_points": created}
 
 
 # --------------------------------------------------------------------------- #
-# 智能组卷
+# 内置智能组卷与按考点抽题
 # --------------------------------------------------------------------------- #
 
 def _question_dict(row) -> dict:
@@ -308,7 +213,7 @@ def generate_paper(exam_id: str, opts: dict) -> dict:
     if not pool:
         pool = [q for q in all_qs if (not kp_filter or q["kp_id"] in kp_filter)]
     if not pool:
-        raise ValueError("题库为空，请先导入题目或生成试题")
+        raise ValueError("题库为空，请先导入题目")
 
     def priority(q):
         k = kps.get(q["kp_id"], {})
@@ -320,7 +225,6 @@ def generate_paper(exam_id: str, opts: dict) -> dict:
         )
 
     rng = random.Random(seed)
-    # 分层抽样：先按考点均衡，再按题型补齐
     by_kp: dict[str, list[dict]] = {}
     for q in pool:
         by_kp.setdefault(q["kp_id"], []).append(q)
@@ -362,6 +266,51 @@ def generate_paper(exam_id: str, opts: dict) -> dict:
             "total_score": total, "duration_min": exam["duration_min"],
             "question_count": len(chosen), "focus_kps": sorted(target_kps) if kind == "wrong_focus" else [],
             "created_at": ts}
+
+
+def builtin_question_pack(exam_id: str, topic: str = "", count: int = 3, qtype: str = "单选") -> dict:
+    """从内置题库按考点/关键词抽题并生成一份即练即做的练习卷。"""
+    with connect() as conn:
+        exam = conn.execute("SELECT * FROM exams WHERE id=?", (exam_id,)).fetchone()
+        if not exam:
+            raise KeyError("考试不存在")
+        kps = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM knowledge_points WHERE exam_id=?", (exam_id,))}
+        qs = [_question_dict(r) for r in conn.execute(
+            "SELECT * FROM questions WHERE exam_id=?", (exam_id,))]
+    kw = (topic or "").strip()
+    if kw:
+        matched_kps = {kid for kid, k in kps.items()
+                       if kw in k["name"] or kw in k["module"]}
+        matched = [q for q in qs if q["kp_id"] in matched_kps
+                   or kw in q["stem"] or kw in q["explanation"] or kw in q["source"]]
+        if not matched:
+            raise ValueError("内置题库中未找到与「" + kw + "」相关的题目，可更换关键词或导入自有题目")
+    else:
+        matched = list(qs)
+        matched_kps = set()
+    if qtype in QTYPES:
+        typed = [q for q in matched if q["qtype"] == qtype]
+        if typed:
+            matched = typed
+    n = max(1, min(20, int(count or 3)))
+    # 优先抽掌握度低、练得少的题
+    matched.sort(key=lambda q: (kps.get(q["kp_id"], {}).get("mastery", 0),
+                                kps.get(q["kp_id"], {}).get("reps", 0), q["code"]))
+    picked = matched[:n]
+    title = "内置精练 · " + (kw or "薄弱考点") + "（%d 题）" % len(picked)
+    pid = uid("paper-")
+    total = sum(float(q["score"]) for q in picked)
+    ts = now_iso()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO papers(id,exam_id,title,kind,total_score,duration_min,questions_json,"
+            "focus_kps_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, exam_id, title, "mock", total, exam["duration_min"], jdump(picked),
+             jdump(sorted({q["kp_id"] for q in picked})), ts),
+        )
+    return {"paper_id": pid, "title": title, "question_count": len(picked),
+            "total_score": total, "topic": kw, "mode": "builtin"}
 
 
 # --------------------------------------------------------------------------- #
@@ -473,7 +422,6 @@ def _update_mastery(conn, kp_id: str, correct: bool, exam_id: str, attempt_id: s
         streak += 1
         interval = 1 if mastery < 3 else max(1, int(round(kp["interval"] if "interval" in kp.keys() else 1)))
         due = (date.today() + timedelta(days=min(180, interval * 2 if mastery >= 4 else 1))).isoformat()
-        # 该考点在此次考试中不再有未解决错题且达到掌握标准 → 消解错题记录
         if mastery >= MASTERED_LEVEL and streak >= 2:
             conn.execute("UPDATE wrong_records SET resolved=1 WHERE exam_id=? AND kp_id=? AND resolved=0",
                          (exam_id, kp_id))
@@ -559,7 +507,7 @@ def submit_attempt(aid: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# 统计与场景还原
+# 统计、场景还原与 Issue 导出
 # --------------------------------------------------------------------------- #
 
 def mastery_stats(exam_id: str) -> dict:
@@ -625,7 +573,6 @@ def restore_scene(report_id: str) -> dict:
     answers = ctx.get("answers") or {}
     qid = ctx.get("question_id") or ""
     current = next((q for q in questions if q["id"] == qid), None)
-    # 重建答题现场视图：计时冻结在上报瞬间，选项与选中态与当时一致
     scene = {
         "exam_id": report["exam_id"],
         "attempt_id": ctx.get("attempt_id", ""),
@@ -672,3 +619,60 @@ def make_replay_attempt(report_id: str) -> dict:
         )
     return {"attempt_id": att["id"], "paper_id": paper_id, "report_id": report_id,
             "restored_answers": len(scene["answers"])}
+
+
+def build_issue(report_id: str) -> dict:
+    """把错误上报及冻结的场景快照转换成可直接发布的 GitHub Issue。"""
+    data = restore_scene(report_id)
+    r, sc = data["report"], data["scene"]
+    q = sc["current_question"] or {}
+    sev = {"normal": "一般", "high": "影响作答", "blocker": "无法继续"}.get(r["severity"], r["severity"])
+    lines = [
+        "## 问题描述",
+        r["description"] or "（未填写）",
+        "",
+        "| 字段 | 值 |",
+        "| --- | --- |",
+        "| 上报 ID | `" + r["id"] + "` |",
+        "| 问题类型 | " + r["category"] + " |",
+        "| 严重程度 | " + sev + " |",
+        "| 发生时间 | " + r["created_at"] + " |",
+        "| 试卷 | " + (sc["paper_title"] or "-") + " |",
+        "| 当前题号 | " + (q.get("code", "-") + "（第 %s/%s 题）" % (sc["current_index"], sc["question_count"])) + " |",
+        "| 冻结时剩余 | " + str(sc["remaining_seconds"]) + " 秒 |",
+        "| 状态哈希 | `" + sc["environment"].get("state_hash", "") + "` |",
+        "",
+        "## 复现线索",
+        "- 用户当时选择：`" + str((sc["answers"] or {}).get(q.get("id", ""), "未作答")) +
+        "`；正确答案：`" + str(q.get("answer", "-")) + "`",
+        "- 操作轨迹：" + str(len(sc["action_timeline"])) + " 条；控制台错误 " +
+        str(len(sc["console_errors"])) + " 条；网络失败 " + str(len(sc["network_errors"])) + " 条",
+        "- 视口：" + str(sc["environment"].get("viewport", {})) + "；时区：" +
+        str(sc["environment"].get("timezone", "")),
+    ]
+    if sc["console_errors"]:
+        lines += ["", "### 控制台错误", "```", *[str(x.get("message", "")) for x in sc["console_errors"]], "```"]
+    if sc["network_errors"]:
+        lines += ["", "### 网络失败", "```",
+                  *[str(x.get("method", "")) + " " + str(x.get("url", "")) + " " + str(x.get("error", x.get("status", "")))
+                    for x in sc["network_errors"]], "```"]
+    lines += ["", "<details>", "<summary>完整上下文快照（用于还原考试现场）</summary>", "",
+              "```json", json.dumps(r["context"], ensure_ascii=False, indent=2)[:28000], "```", "",
+              "</details>", "",
+              "> 可在本地版「错误上报与还原」中导入此快照或按上报 ID 还原现场、启动复现会话。"]
+    title = "[%s] %s" % (r["category"], (r["description"] or "考试现场问题").splitlines()[0][:80])
+    body = "\n".join(lines)
+    from urllib.parse import quote
+    url = "https://github.com/" + ISSUE_REPO + "/issues/new?title=" + quote(title) + "&body=" + quote(body[:8000])
+    return {"title": title, "body": body, "url": url, "report_id": report_id}
+
+
+def export_data() -> dict:
+    """导出本地数据库全部业务数据，便于备份或随 issue 分享（不含任何密钥）。"""
+    tables = ["exams", "syllabi", "knowledge_points", "questions", "papers",
+              "attempts", "wrong_records", "error_reports"]
+    out = {"version": 1, "exported_at": now_iso()}
+    with connect() as conn:
+        for t in tables:
+            out[t] = [dict(r) for r in conn.execute("SELECT * FROM " + t)]
+    return out
