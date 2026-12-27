@@ -1,7 +1,7 @@
 /* 考试精通 · 前端（原生 JS，无构建步骤） */
 const S = {
   view: 'overview', exams: [], examId: '', exam: null, mastery: null,
-  reports: [], issueUrl: 'https://github.com/singi2016cn/exam-master/issues',
+  reports: [], issueUrl: 'https://github.com/singi2016cn/exam-master/issues', issueAuto: false,
   attempt: null, qIndex: 0, timerId: null, endAt: 0,
   sessionStart: Date.now(), actionLog: [], consoleErrors: [], networkErrors: [],
   searchedText: '', searchedSources: [], pendingContext: null, pendingReportId: '',
@@ -95,6 +95,8 @@ async function init() {
   $('rm-close').addEventListener('click', closeReportModal);
   $('rm-cancel').addEventListener('click', closeReportModal);
   $('rm-send').addEventListener('click', sendReport);
+  $('id-close').addEventListener('click', () => $('issue-done-modal').classList.add('hidden'));
+  $('id-done').addEventListener('click', () => $('issue-done-modal').classList.add('hidden'));
   $('rp-close').addEventListener('click', () => $('replay-modal').classList.add('hidden'));
   try { await bootstrap(); } catch (e) { toast('加载失败：' + e.message); }
 }
@@ -102,6 +104,8 @@ async function bootstrap() {
   const d = await api('/api/bootstrap');
   S.exams = d.exams;
   if (d.issue_url) S.issueUrl = d.issue_url;
+  S.issueAuto = !!d.issue_auto;
+  $('rm-send').textContent = S.issueAuto ? '提交上报并自动建 Issue' : '提交上报并打开发布页';
   $('mode-badge').textContent = '全内置 · 离线';
   $('exam-select').innerHTML = S.exams.map((e) =>
     `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('');
@@ -616,20 +620,24 @@ async function renderReports() {
           <td><span class="tag ${r.status === 'fixed' ? 'ok' : 'warn'}">${r.status === 'fixed' ? '已修复' : '待处理'}</span></td>
           <td><div class="btn-row">
             <button class="btn btn-sm btn-primary" data-replay="${r.id}">还原场景</button>
-            <button class="btn btn-sm" data-issue="${r.id}">生成 Issue</button>
-          </div></td>
+            <button class="btn btn-sm" data-issue="${r.id}">📤 自动建 Issue</button>
+            <button class="btn btn-sm" data-copy="${r.id}">复制正文</button>
+          </div>${r.issue_url ? `<div class="small" style="margin-top:6px"><a href="${esc(r.issue_url)}" target="_blank" rel="noopener noreferrer">已创建 Issue ↗</a></div>` : ''}</td>
         </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无上报。模拟考试时点击右上角「⚠️ 上报错误」即可生成一条可还原的记录。</td></tr>'}
         </tbody></table>
       </div>
       <div class="card">
         <h2>上下文如何还原考试场景并反馈问题</h2>
-        <p class="muted">用户点击上报时，前端自动冻结：考试与试卷快照、当前题目与选项、已作答案、标记、倒计时剩余秒数、最近 40 条操作轨迹、浏览器控制台报错、网络请求失败、视口与 UA、DOM 选中态与状态哈希。服务端保存后，「还原场景」按快照复原冻结瞬间的答题界面；「启动复现会话」还能带着相同答案与计时继续操作，直接复现问题。确认后点「生成 Issue」，即可把描述与完整上下文打包成 GitHub Issue 正文，提交到项目仓库推进修复。</p>
+        <p class="muted">用户点击上报时，前端自动冻结：考试与试卷快照、当前题目与选项、已作答案、标记、倒计时剩余秒数、最近 40 条操作轨迹、浏览器控制台报错、网络请求失败、视口与 UA、DOM 选中态与状态哈希。服务端保存后，「还原场景」按快照复原冻结瞬间的答题界面；「启动复现会话」还能带着相同答案与计时继续操作，直接复现问题。点「自动建 Issue」会用本地 token 调 GitHub API 直接创建带 <code>bug</code> 标签的 Issue 并打开它；未配置或 token 失效时自动退回预填发布页，也可「复制正文」手动提交。</p>
       </div>`;
     $('view-reports').querySelectorAll('button[data-replay]').forEach((b) => {
       b.onclick = () => openReplay(b.dataset.replay);
     });
     $('view-reports').querySelectorAll('button[data-issue]').forEach((b) => {
-      b.onclick = () => copyIssue(b.dataset.issue);
+      b.onclick = () => submitIssue(b.dataset.issue, window.open('about:blank', '_blank'));
+    });
+    $('view-reports').querySelectorAll('button[data-copy]').forEach((b) => {
+      b.onclick = () => copyIssue(b.dataset.copy);
     });
   } catch (e) { toast('加载上报失败：' + e.message); }
 }
@@ -695,6 +703,8 @@ function closeReportModal() { $('report-modal').classList.add('hidden'); }
 async function sendReport() {
   const desc = $('rm-desc').value.trim();
   if (!desc) return toast('请填写具体问题描述');
+  // 在点击的同步上下文里预开窗口，避免异步建单后被浏览器拦截弹窗
+  const prefillWindow = window.open('about:blank', '_blank');
   try {
     const d = await post('/api/error-reports', {
       exam_id: S.pendingContext.exam_id,
@@ -703,8 +713,56 @@ async function sendReport() {
     });
     logAction('submit_report', { report_id: d.id });
     closeReportModal();
-    toast('已上报 ' + d.id + '，上下文快照已保存，可在「错误上报与还原」查看');
-  } catch (e) { toast('上报失败：' + e.message); }
+    toast('已上报 ' + d.id + '，正在提交 Issue…');
+    await submitIssue(d.id, prefillWindow);
+  } catch (e) {
+    if (prefillWindow && !prefillWindow.closed) prefillWindow.close();
+    toast('上报失败：' + e.message);
+  }
+}
+function openIssueWindow(win, url) {
+  if (win && !win.closed) {
+    try { win.location.href = url; return true; } catch (_) { /* 兜底 */ }
+  }
+  return false;
+}
+async function submitIssue(rid, prefillWindow) {
+  const win = prefillWindow || window.open('about:blank', '_blank');
+  try {
+    const d = await post('/api/error-reports/' + encodeURIComponent(rid) + '/issue/submit', {});
+    const url = d.mode === 'created' ? d.html_url : d.url;
+    const opened = openIssueWindow(win, url);
+    if (!opened) {
+      try { navigator.clipboard?.writeText(url); } catch (_) { /* 忽略 */ }
+    }
+    showIssueDone({
+      created: d.mode === 'created', url, number: d.number,
+      reason: d.reason, truncated: d.truncated, omitted: d.omitted_actions,
+      opened, title: d.title, reportId: rid,
+    });
+    if (S.view === 'reports') renderReports();
+  } catch (e) {
+    if (win && !win.closed) win.close();
+    toast('提交 Issue 失败：' + e.message);
+  }
+}
+function showIssueDone(p) {
+  $('id-title').textContent = p.created
+    ? (p.number ? '✅ 已自动创建 Issue #' + p.number : '✅ 已自动创建 Issue')
+    : '📤 已生成预填发布页';
+  $('id-link').href = p.url;
+  $('id-link').textContent = p.created ? '查看 Issue' : '打开发布页';
+  $('id-body').innerHTML = `
+    <ul class="timeline" style="padding-left:18px;margin:6px 0 10px">
+      <li>上报 ID：<code>${esc(p.reportId)}</code> · 标题：${esc(p.title)}</li>
+      <li>${p.created
+        ? '已通过本地 token 调用 GitHub API 自动建单（标签 <code>bug</code>），问题类型、描述与完整冻结上下文已写入正文，不受 URL 长度限制。'
+        : '已打开 GitHub 新建 Issue 页并预填标题与正文（标签 <code>bug</code>），点「Submit new issue」即可完成提交。'}</li>
+      ${p.reason ? `<li class="err-box">自动建单未执行：${esc(p.reason)}（token 未配置、失效或网络异常时自动降级，不影响上报保存）</li>` : ''}
+      ${p.truncated ? `<li class="err-box">预填模式受 URL 长度限制，已省略较早的 ${p.omitted} 条操作轨迹；自动建单可提交完整快照。</li>` : ''}
+      ${!p.opened ? '<li>浏览器拦截了弹窗，链接已复制到剪贴板，请点下方按钮手动打开。</li>' : ''}
+    </ul>`;
+  $('issue-done-modal').classList.remove('hidden');
 }
 async function copyIssue(rid) {
   try {
@@ -737,7 +795,8 @@ async function openReplay(rid) {
           <p class="small muted" style="margin-top:10px">试卷：${esc(sc.paper_title)} · 第 ${sc.current_index}/${sc.question_count} 题 · 状态哈希 <code>${esc(sc.environment.state_hash)}</code></p>
           <div class="btn-row" style="margin-top:12px">
             <button class="btn btn-primary" id="rp-start">▶ 启动复现会话</button>
-            <button class="btn" id="rp-issue">📤 生成 GitHub Issue</button>
+            <button class="btn" id="rp-issue">📤 自动提交 Issue</button>
+            <button class="btn" id="rp-copy">复制正文</button>
             <button class="btn" id="rp-fix">标记已修复</button>
             <button class="btn" id="rp-export">导出 JSON</button>
           </div>
@@ -774,7 +833,8 @@ async function openReplay(rid) {
       toast('已从快照恢复答题会话，保留 ' + a.restored_answers + ' 题作答');
       await resumeAttempt(a.attempt_id);
     };
-    $('rp-issue').onclick = () => copyIssue(rid);
+    $('rp-issue').onclick = () => submitIssue(rid, window.open('about:blank', '_blank'));
+    $('rp-copy').onclick = () => copyIssue(rid);
     $('rp-fix').onclick = async () => {
       await post('/api/error-reports/' + rid + '/status', { status: 'fixed' });
       toast('已标记修复'); $('replay-modal').classList.add('hidden'); renderReports();
@@ -804,7 +864,7 @@ async function renderFeedback() {
     </div>
     <div class="card">
       <h2>靠 Issue 与反馈迭代</h2>
-      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场；到「错误上报与还原」可还原当时界面、启动复现会话，或点「生成 Issue」把描述与上下文快照自动打包成 GitHub Issue 正文。</p>
+      <p class="muted">在模拟考试时点右上角「⚠️ 上报错误」填写一句描述，系统会冻结完整现场并自动创建带 <code>bug</code> 标签的 GitHub Issue；到「错误上报与还原」可还原当时界面、启动复现会话，或对任意上报重新提交 Issue / 复制正文。</p>
       <div class="btn-row">
         <button class="btn btn-primary" id="fb-issues">查看 Issue 列表</button>
         <button class="btn" id="fb-new-issue">提一个新 Issue</button>
@@ -812,11 +872,22 @@ async function renderFeedback() {
       </div>
     </div>
     <div class="card">
+      <div class="card-head"><h2>自动建单配置（可选）</h2>
+        <span class="tag ${S.issueAuto ? 'ok' : 'warn'}">${S.issueAuto ? '已启用自动建单' : '预填发布页模式'}</span></div>
+      <p class="muted">学习、组卷、判分全程离线；仅在你提交错误上报时，才会用本地 token 调 GitHub API 自动建 Issue。配置方式参考 <code>guilinzipai</code>：</p>
+      <ol class="timeline" style="padding-left:18px">
+        <li>GitHub → Settings → Developer settings → <strong>Fine-grained tokens</strong>，Repository access 只选 <code>singi2016cn/exam-master</code>，Permissions 只勾 <code>Issues: Read and write</code>，有效期建议 90 天。</li>
+        <li>在项目根目录新建 <code>.env.local</code>（已被 <code>.gitignore</code> 忽略），写入 <code>GITHUB_ISSUE_TOKEN=&lt;你的 token&gt;</code>；也可设环境变量，或放 <code>data/github_issue_token.txt</code>。</li>
+        <li>重启本地服务即可生效。未配置、token 失效或断网时自动退回 GitHub 预填发布页，功能不会报错。</li>
+      </ol>
+      <p class="small muted">token 只留在本地服务端，绝不写入仓库、不回传前端；请按最小权限配置并定期轮换。</p>
+    </div>
+    <div class="card">
       <h2>数据说明</h2>
       <p class="muted">所有考试、大纲、知识点掌握度、错题、答题记录与错误上报快照均保存在项目 <code>data/app.db</code>（SQLite），不会上传。导出的 JSON 可用于备份，或随 Issue 分享排障线索；快照不含任何鉴权信息。</p>
     </div>`;
   $('fb-issues').onclick = () => window.open(S.issueUrl, '_blank');
-  $('fb-new-issue').onclick = () => window.open(S.issueUrl + '/new', '_blank');
+  $('fb-new-issue').onclick = () => window.open(S.issueUrl + '/new/choose', '_blank');
   $('fb-export').onclick = async () => {
     try {
       const d = await api('/api/data/export');

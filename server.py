@@ -76,6 +76,7 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT count(*) c FROM error_reports WHERE status='new'").fetchone()["c"]
             return self._send(200, {"exams": exams, "new_reports": reports,
                                     "offline": True,
+                                    "issue_auto": bool(engine.load_issue_token()),
                                     "issue_url": "https://github.com/" + engine.ISSUE_REPO + "/issues"})
 
         if method == "GET" and path == "/api/exams":
@@ -255,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                     }
             return self._send(200, {"reports": rows})
 
-        m = re.match(r"^/api/error-reports/([^/]+)(/replay|/status|/issue)?$", path)
+        m = re.match(r"^/api/error-reports/([^/]+)(/replay|/status|/issue|/issue/submit)?$", path)
         if m:
             rid, sub = m.group(1), m.group(2)
             if method == "GET" and not sub:
@@ -266,6 +267,11 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and sub == "/issue":
                 try:
                     return self._send(200, engine.build_issue(rid))
+                except KeyError as e:
+                    return self._send(404, {"error": str(e)})
+            if method == "POST" and sub == "/issue/submit":
+                try:
+                    return self._send(200, engine.submit_issue(rid, engine.load_issue_token()))
                 except KeyError as e:
                     return self._send(404, {"error": str(e)})
             if method == "POST" and sub == "/replay":

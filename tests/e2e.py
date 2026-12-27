@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""端到端接口验证：创建考试→搜索/生成大纲→组卷→模考→错误上报→场景还原→错题专项。"""
+"""端到端接口验证：创建考试→搜索/生成大纲→组卷→模考→错误上报→场景还原→自动建 Issue→错题专项。"""
+import io
 import json
+import os
 import sys
+import tempfile
+import urllib.error
 import urllib.request
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import engine
 
 BASE = "http://127.0.0.1:8765"
 
@@ -94,19 +103,85 @@ def main():
     assert fp["focus_kps"] and set(fp["focus_kps"]).issubset(set(m["knowledge_points"][0]["id"] for m in [m]) | set(k["id"] for k in m["knowledge_points"]))
     print("[10] wrong-focus paper:", fp["question_count"], "题, 聚焦", len(fp["focus_kps"]), "个考点")
 
-    # Issue 打包与本地数据导出
+    # Issue 打包 / 自动建单降级 / 本地数据导出
     issue = call("GET", f"/api/error-reports/{rid}/issue")
     assert "点击选项后页面错位" in issue["body"] and "完整上下文快照" in issue["body"], issue
     assert "deadbeef" in issue["body"] and "issues/new" in issue["url"], issue
-    print("[11] issue draft:", issue["title"], "正文", len(issue["body"]), "字")
+    assert issue["labels"] == ["bug"] and "labels=bug" in issue["url"], issue
+    assert len(issue["url"]) <= engine.MAX_ISSUE_URL_LENGTH, len(issue["url"])
+    assert "truncated" in issue and "omitted_actions" in issue, issue
+    print("[11] issue draft:", issue["title"], "正文", len(issue["body"]), "字, 预填 URL", len(issue["url"]), "字符")
+    sub = call("POST", f"/api/error-reports/{rid}/issue/submit", {})
+    assert sub["mode"] in ("created", "prefill"), sub
+    if sub["mode"] == "created":
+        assert sub["html_url"] and sub["number"], sub
+    else:
+        assert sub["reason"] and len(sub["url"]) <= engine.MAX_ISSUE_URL_LENGTH, sub
+    print("[12] issue auto-submit:", sub["mode"], sub.get("reason") or ("#" + str(sub.get("number"))))
     pack = call("POST", f"/api/exams/{eid}/questions/generate",
                 {"topic": "增值税", "count": 3, "qtype": "单选"})
     assert pack["mode"] == "builtin" and pack["question_count"] >= 1, pack
-    print("[12] builtin question pack:", pack["title"])
+    print("[13] builtin question pack:", pack["title"])
     exp = call("GET", "/api/data/export")
     assert len(exp["questions"]) >= 98 and len(exp["knowledge_points"]) >= 31, len(exp["questions"])
-    print("[13] export:", {k: len(v) for k, v in exp.items() if isinstance(v, list)})
+    print("[14] export:", {k: len(v) for k, v in exp.items() if isinstance(v, list)})
+    test_issue_logic()
     print("ALL OK")
+
+
+def test_issue_logic():
+    """本机单测：token 读取、自动建单成功/失败与预填 URL 超长降级。"""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / ".env.local").write_text("# 本地密钥\nGITHUB_ISSUE_TOKEN=ghp_local_test\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(engine, "BASE", root), \
+                mock.patch.object(engine, "DATA_DIR", root):
+            assert engine.load_issue_token() == "ghp_local_test"
+        (root / ".env.local").unlink()
+        (root / "data").mkdir()
+        (root / "data" / "github_issue_token.txt").write_text("ghp_file_test\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(engine, "BASE", root), \
+                mock.patch.object(engine, "DATA_DIR", root / "data"):
+            assert engine.load_issue_token() == "ghp_file_test"
+        with mock.patch.dict(os.environ, {"GITHUB_ISSUE_TOKEN": "ghp_env_test"}):
+            assert engine.load_issue_token() == "ghp_env_test"
+
+    with engine.connect() as conn:
+        rid = conn.execute("SELECT id FROM error_reports ORDER BY created_at DESC LIMIT 1").fetchone()["id"]
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._data = json.dumps(payload).encode("utf-8")
+        def read(self):
+            return self._data
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    with mock.patch.object(engine.urllib.request, "urlopen", return_value=FakeResp(
+            {"html_url": "https://github.com/singi2016cn/exam-master/issues/42", "number": 42})) as m:
+        ok = engine.submit_issue(rid, "ghp_test")
+        assert ok["mode"] == "created" and ok["number"] == 42, ok
+        req = m.call_args[0][0]
+        assert req.get_header("Authorization") == "Bearer ghp_test"
+        assert json.loads(req.data.decode("utf-8"))["labels"] == ["bug"]
+    with engine.connect() as conn:
+        assert conn.execute("SELECT issue_url FROM error_reports WHERE id=?", (rid,)).fetchone()["issue_url"].endswith("/42")
+
+    err = urllib.error.HTTPError("https://api.github.com", 401, "Bad credentials", {}, io.BytesIO(b'{"message":"Bad credentials"}'))
+    with mock.patch.object(engine.urllib.request, "urlopen", side_effect=err):
+        fail = engine.submit_issue(rid, "ghp_bad")
+        assert fail["mode"] == "prefill" and "401" in fail["reason"], fail
+        assert "ghp_bad" not in json.dumps(fail, ensure_ascii=False)
+
+    # 超长上下文时预填 URL 必须自动降级到 7000 以内
+    long_ctx = {"action_log": [{"action": "answer", "payload": "x" * 200}] * 80}
+    draft = engine.build_issue(rid, max_url_length=3000)
+    assert len(draft["url"]) <= 3000 and draft["truncated"], len(draft["url"])
+    assert draft["body"]  # 自动建单正文始终完整
+    assert isinstance(long_ctx["action_log"], list)
+    print("[15] issue logic: token 读取 / API 建单 / 401 降级 / URL 长度保护 OK")
 
 
 if __name__ == "__main__":

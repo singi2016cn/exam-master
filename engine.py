@@ -1,16 +1,20 @@
-"""核心引擎：内置大纲搜索/生成、内置组卷、判分与掌握度演进、错题专项、场景还原与 issue 导出。
+"""核心引擎：内置大纲搜索/生成、内置组卷、判分与掌握度演进、错题专项、场景还原与 issue 反馈。
 
-纯本地运行：不发起任何外部网络请求，不依赖第三方服务或密钥。
+学习/考试全程离线；仅当用户主动提交错误反馈并配置本地 token 时，才调用 GitHub API 自动建单。
 """
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
+import urllib.error
+import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
-from db import connect, jdump, jload, now_iso, uid
+from db import DATA_DIR, connect, jdump, jload, now_iso, uid
 
 BASE = Path(__file__).resolve().parent
 SEED = BASE / "seed"
@@ -621,15 +625,18 @@ def make_replay_attempt(report_id: str) -> dict:
             "restored_answers": len(scene["answers"])}
 
 
-def build_issue(report_id: str) -> dict:
-    """把错误上报及冻结的场景快照转换成可直接发布的 GitHub Issue。"""
-    data = restore_scene(report_id)
-    r, sc = data["report"], data["scene"]
+MAX_ISSUE_URL_LENGTH = 7000  # GitHub 发布页 URL 超长会 414，与 guilinzipai 保持一致
+
+
+def _issue_body_lines(r: dict, sc: dict, ctx: dict, snapshot_limit: int, keep_actions) -> tuple[list[str], int]:
+    """生成 Issue 正文与操作轨迹省略数；snapshot_limit=0 时只保留摘要。"""
     q = sc["current_question"] or {}
     sev = {"normal": "一般", "high": "影响作答", "blocker": "无法继续"}.get(r["severity"], r["severity"])
+    actions = ctx.get("action_log") or []
+    omitted = max(0, len(actions) - keep_actions) if keep_actions is not None else 0
     lines = [
         "## 问题描述",
-        r["description"] or "（未填写）",
+        r["description"] or "（未填写，以下为系统自动收集的考试现场）",
         "",
         "| 字段 | 值 |",
         "| --- | --- |",
@@ -645,7 +652,7 @@ def build_issue(report_id: str) -> dict:
         "## 复现线索",
         "- 用户当时选择：`" + str((sc["answers"] or {}).get(q.get("id", ""), "未作答")) +
         "`；正确答案：`" + str(q.get("answer", "-")) + "`",
-        "- 操作轨迹：" + str(len(sc["action_timeline"])) + " 条；控制台错误 " +
+        "- 操作轨迹：" + str(len(actions)) + " 条；控制台错误 " +
         str(len(sc["console_errors"])) + " 条；网络失败 " + str(len(sc["network_errors"])) + " 条",
         "- 视口：" + str(sc["environment"].get("viewport", {})) + "；时区：" +
         str(sc["environment"].get("timezone", "")),
@@ -656,15 +663,111 @@ def build_issue(report_id: str) -> dict:
         lines += ["", "### 网络失败", "```",
                   *[str(x.get("method", "")) + " " + str(x.get("url", "")) + " " + str(x.get("error", x.get("status", "")))
                     for x in sc["network_errors"]], "```"]
-    lines += ["", "<details>", "<summary>完整上下文快照（用于还原考试现场）</summary>", "",
-              "```json", json.dumps(r["context"], ensure_ascii=False, indent=2)[:28000], "```", "",
-              "</details>", "",
-              "> 可在本地版「错误上报与还原」中导入此快照或按上报 ID 还原现场、启动复现会话。"]
+    if omitted > 0:
+        lines += ["", "> 预填发布页受 URL 长度限制，操作轨迹仅保留最近 %s 条（共 %s 条）；自动建单会提交完整快照。"
+                  % (len(actions) - omitted, len(actions))]
+    lines += ["", "<!-- 以下内容由考试精通自动生成，可直接删除 -->", ""]
+    if snapshot_limit > 0:
+        slim = dict(ctx)
+        if keep_actions is not None:
+            slim["action_log"] = actions[-keep_actions:] if keep_actions > 0 else []
+        snap = json.dumps(slim, ensure_ascii=False, indent=2)[:snapshot_limit]
+        lines += ["<details>", "<summary>完整上下文快照（用于还原考试现场）</summary>", "",
+                  "```json", snap, "```", "", "</details>", ""]
+    lines += ["> 可在本地版「错误上报与还原」中按上报 ID 还原现场、启动复现会话。"]
+    return lines, omitted
+
+
+def _issue_new_url(title: str, body: str) -> str:
+    return ("https://github.com/" + ISSUE_REPO + "/issues/new?title=" + quote(title) +
+            "&body=" + quote(body) + "&labels=bug")
+
+
+def build_issue(report_id: str, max_url_length: int = MAX_ISSUE_URL_LENGTH) -> dict:
+    """把错误上报及冻结的场景快照转换成 GitHub Issue（完整正文 + 超长自动降级的预填 URL）。"""
+    data = restore_scene(report_id)
+    r, sc = data["report"], data["scene"]
     title = "[%s] %s" % (r["category"], (r["description"] or "考试现场问题").splitlines()[0][:80])
-    body = "\n".join(lines)
-    from urllib.parse import quote
-    url = "https://github.com/" + ISSUE_REPO + "/issues/new?title=" + quote(title) + "&body=" + quote(body[:8000])
-    return {"title": title, "body": body, "url": url, "report_id": report_id}
+    full_lines, _ = _issue_body_lines(r, sc, r["context"], 28000, None)
+    body = "\n".join(full_lines)
+    # 逐级压缩预填 URL，避免 GitHub 414；自动建单走 POST 不受此限制
+    plans = [(28000, None), (12000, 30), (6000, 10), (0, 0)]
+    chosen = None
+    for snapshot_limit, keep_actions in plans:
+        lines, omitted = _issue_body_lines(r, sc, r["context"], snapshot_limit, keep_actions)
+        url = _issue_new_url(title, "\n".join(lines))
+        chosen = {"url": url, "truncated": omitted > 0 or snapshot_limit < 28000, "omitted_actions": omitted}
+        if len(url) <= max_url_length:
+            break
+    return {"title": title, "body": body, "url": chosen["url"], "truncated": chosen["truncated"],
+            "omitted_actions": chosen["omitted_actions"], "labels": ["bug"], "report_id": report_id}
+
+
+def load_issue_token() -> str:
+    """读取本地 GitHub Issue token：环境变量 > .env.local > data/github_issue_token.txt。绝不入库、不回传前端。"""
+    env = (os.environ.get("GITHUB_ISSUE_TOKEN") or "").strip()
+    if env:
+        return env
+    for path in (BASE / ".env.local", DATA_DIR / "github_issue_token.txt"):
+        if not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("GITHUB_ISSUE_TOKEN="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+                elif path.name != ".env.local":
+                    return line.strip('"').strip("'")
+        except OSError:
+            continue
+    return ""
+
+
+def submit_issue(report_id: str, token: str) -> dict:
+    """用本地 token 直接调 GitHub API 创建 Issue；失败或无 token 时返回预填发布页降级信息。"""
+    draft = build_issue(report_id)
+    result = {k: draft[k] for k in ("title", "body", "url", "truncated", "omitted_actions", "labels", "report_id")}
+    token = (token or "").strip()
+    if not token:
+        return {**result, "mode": "prefill", "reason": "未配置本地 GITHUB_ISSUE_TOKEN"}
+    req = urllib.request.Request(
+        "https://api.github.com/repos/" + ISSUE_REPO + "/issues",
+        data=json.dumps({"title": draft["title"], "body": draft["body"], "labels": ["bug"]}).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "exam-master-local",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        html_url = data.get("html_url") if isinstance(data, dict) else None
+        if not isinstance(html_url, str) or not html_url:
+            raise ValueError("GitHub 未返回 Issue 地址")
+        number = data.get("number") if isinstance(data.get("number"), int) else None
+    except urllib.error.HTTPError as e:
+        reason = "GitHub API 返回 " + str(e.code)
+        try:
+            err = json.loads(e.read().decode("utf-8"))
+            if isinstance(err, dict) and err.get("message"):
+                reason += "：" + str(err["message"])
+        except (ValueError, OSError):
+            pass
+        return {**result, "mode": "prefill", "reason": reason}
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+        return {**result, "mode": "prefill", "reason": "自动建单失败：" + str(e)}
+    with connect() as conn:
+        conn.execute("UPDATE error_reports SET issue_url=?,updated_at=? WHERE id=?",
+                     (html_url, now_iso(), report_id))
+    return {**result, "mode": "created", "html_url": html_url, "number": number, "reason": ""}
 
 
 def export_data() -> dict:

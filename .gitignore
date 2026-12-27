@@ -6,3 +6,7 @@ dist/
 *.db
 *.db-shm
 *.db-wal
+# 自动建单用的本地 GitHub token（绝不入库）
+.env.local
+.env.*.local
+*.token

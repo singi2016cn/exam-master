@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS error_reports (
   description TEXT NOT NULL DEFAULT '',
   severity TEXT NOT NULL DEFAULT 'normal',
   status TEXT NOT NULL DEFAULT 'new',
+  issue_url TEXT NOT NULL DEFAULT '',
   context_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -151,6 +152,11 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    # 兼容旧库：补齐自动建单后新增的 issue_url 列
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(error_reports)")}
+    if "issue_url" not in cols:
+        conn.execute("ALTER TABLE error_reports ADD COLUMN issue_url TEXT NOT NULL DEFAULT ''")
+        conn.commit()
     return conn
 
 
